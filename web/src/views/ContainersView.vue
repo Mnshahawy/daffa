@@ -1,21 +1,35 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { bytes, daffa, type Container, type ContainerAction } from '@/lib/api'
+
+type ContainerStats = Awaited<ReturnType<typeof daffa.stats>>[number]
 import { streamEvents } from '@/lib/stream'
 import { toast } from '@mnshahawy/daffa-console-ui'
 import { useSession } from '@/stores/session'
 import { containerStatus, containerUptime } from '@/lib/status'
 import { Cap } from '@/lib/caps'
 import ContainerActions from '@/components/ContainerActions.vue'
-import { EmptyState } from '@mnshahawy/daffa-console-ui'
-import { PageHeader } from '@mnshahawy/daffa-console-ui'
-import { SearchInput } from '@mnshahawy/daffa-console-ui'
-import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import {
+  BaseButton,
+  DataTable,
+  EmptyState,
+  FilterBar,
+  PageHeader,
+  SearchInput,
+  StatusPill,
+  Switch,
+  defineColumns,
+  query,
+  useQueryState,
+} from '@mnshahawy/daffa-console-ui'
 
 const session = useSession()
 const qc = useQueryClient()
-const filter = ref('')
+
+// The search lives in the URL, so a reload keeps it and a pasted link shows the same rows.
+const qs = useQueryState({ q: query.string() })
+const filter = qs.q
 
 // Running containers by default. A swarm host keeps every task that ever exited, often many
 // times more stopped containers than running ones, and listing one costs the daemon as much as
@@ -54,23 +68,61 @@ const snapshotAt = computed(() => {
   return stamps.length ? stamps.sort()[0] : undefined
 })
 
-// Stats for the RUNNING containers only, as a periodic snapshot rather than N held-open
-// streams. This is the difference between a dashboard that idles at nothing and one that pins
-// a core just by being left open on a second monitor.
-const runningIds = computed(() =>
-  (containers.value ?? []).filter((c) => c.state === 'running').map((c) => c.id),
+// Stats for the RUNNING containers only, as periodic snapshots rather than N held-open streams —
+// the difference between a dashboard that idles at nothing and one that pins a core by being
+// left open on a second monitor.
+//
+// In rotating batches, one request at a time. This page used to ask for every running
+// container every three seconds. The server refuses more than 100 ids in one snapshot, so on a
+// host with 141 running containers every request was a 400 and the CPU and memory columns never
+// filled; and below that cap, a 100-container snapshot takes the daemon ~14s, so a 3s interval
+// stacks requests onto it — the same flood the container list itself was fixed for. So: a batch
+// of BATCH ids, then the next batch, never two in flight; only containers the current search
+// shows; paused while the tab is hidden; and each value stays on screen until its next sample.
+const BATCH = 40
+const PAUSE_MS = 2000
+
+const sampleIds = computed(() =>
+  groups.value.flatMap(([, items]) => items.filter((c) => c.state === 'running').map((c) => c.id)),
 )
 
-const { data: stats } = useQuery({
-  queryKey: ['stats', () => session.envId, runningIds],
-  queryFn: () => daffa.stats(session.envId, runningIds.value),
-  enabled: computed(() => !!session.envId && runningIds.value.length > 0),
-  refetchInterval: 3000,
-  // A dropped sample should leave the last number on screen, not blank the column.
-  placeholderData: (prev) => prev,
-})
+const statsById = shallowRef(new Map<string, ContainerStats>())
 
-const statsById = computed(() => new Map((stats.value ?? []).map((s) => [s.id, s])))
+let sampling = true
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+async function sampleLoop() {
+  let cursor = 0
+  while (sampling) {
+    const env = session.envId
+    const ids = sampleIds.value
+    if (!env || !ids.length || document.hidden) {
+      await sleep(PAUSE_MS)
+      continue
+    }
+    if (cursor >= ids.length) cursor = 0
+    const batch = ids.slice(cursor, cursor + BATCH)
+    cursor += BATCH
+    try {
+      const res = await daffa.stats(env, batch)
+      if (!sampling || env !== session.envId) continue
+      const next = new Map(statsById.value)
+      for (const st of res ?? []) next.set(st.id, st)
+      statsById.value = next
+    } catch {
+      // A missed sample leaves the last numbers on screen; the next batch tries again.
+    }
+    await sleep(PAUSE_MS)
+  }
+}
+onMounted(() => void sampleLoop())
+onUnmounted(() => {
+  sampling = false
+})
+watch(
+  () => session.envId,
+  () => (statsById.value = new Map()),
+)
 
 // Docker tells us what changed; we invalidate rather than poll. A list that refreshes on a
 // timer is either stale or wasteful, and usually both.
@@ -163,6 +215,32 @@ async function act(c: Container, action: ContainerAction) {
   await qc.invalidateQueries({ queryKey: ['containers'] })
 }
 
+// Fixed widths, declared once and identical for every project. Each project is its own table,
+// and with automatic layout each sized its columns to its own contents — so one project's CPU
+// column landed somewhere else from the next one's, and the eye could not run down a column
+// that did not stay still.
+const columns = defineColumns([
+  { key: 'status', label: 'Status', width: '9.5rem' },
+  { key: 'name', label: 'Container', width: 'stretch' },
+  { key: 'cpu', label: 'CPU', align: 'end', width: '5rem', hideBelow: 'md' },
+  { key: 'memory', label: 'Memory', align: 'end', width: '6rem', hideBelow: 'md' },
+  { key: 'ports', label: 'Ports', width: '13rem', hideBelow: 'lg', mono: true },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
+
+const containerTo = (c: Container) => ({
+  name: 'container',
+  params: { id: c.id },
+  query: c.node_id ? { node: c.node_id } : {},
+})
+
+// A container started from an image id rather than a tag reports the full 71-character digest
+// as its image, which wrapped across the row and said nothing a person can use. The short id is
+// what `docker images` shows and what the Images page searches by.
+function imageLabel(image: string): string {
+  return image.startsWith('sha256:') ? image.slice(7, 19) : image
+}
+
 // Docker reports a published port once per address family, so a plainly-bound 8080 arrives
 // twice and used to render as "8080→8080 8080→8080". Nobody has two of that port; they have
 // one port on two stacks. Collapse them.
@@ -186,32 +264,24 @@ function ports(c: Container): string {
             : containers.length
           : undefined
       "
-    >
-      <template #actions>
-        <label class="muted flex shrink-0 items-center gap-2 text-sm" for="containers-show-stopped">
-          <input
-            id="containers-show-stopped"
-            v-model="showStopped"
-            type="checkbox"
-            class="accent-[var(--color-accent-500)]"
-          />
-          Show stopped
-        </label>
-        <SearchInput
-          v-model="filter"
-          placeholder="Name, image, or project…"
-          class="w-full sm:w-72"
-        />
+    />
+
+    <FilterBar :active="!!filter" @clear="qs.$reset()">
+      <template #search>
+        <SearchInput v-model="filter" placeholder="Name, image, or project…" />
       </template>
-    </PageHeader>
+      <Switch v-model="showStopped" label="Show stopped" />
+    </FilterBar>
 
-    <p v-if="isLoading" class="muted text-sm">Loading containers…</p>
-
-    <!-- Not an error toast: the list below is still the best answer there is, it is just old. -->
+    <!-- Not an error toast, and not instead of the list: the rows below are still the best
+         answer there is, they are just old. (This used to sit in the same v-if chain as the
+         list, so the notice that said "some rows are old" hid every row.) -->
     <p v-if="snapshotAt" class="muted mb-4 text-sm">
       The Docker daemon is not answering. Some rows are from its last listing, taken at
       {{ new Date(snapshotAt).toLocaleTimeString() }}.
     </p>
+
+    <DataTable v-if="isLoading" :columns="columns" :rows="[]" :row-key="() => ''" loading />
 
     <EmptyState
       v-else-if="!containers?.length"
@@ -220,105 +290,67 @@ function ports(c: Container): string {
       :body="
         showStopped
           ? 'Containers show up here the moment they exist, whether Daffa deployed them or not. Deploy a stack, or start something on the host directly.'
-          : 'Nothing is running. Tick Show stopped to see containers that have exited, or deploy a stack.'
+          : 'Nothing is running. Turn on Show stopped to see containers that have exited, or deploy a stack.'
       "
     />
 
     <!-- A filter that matches nothing rendered a blank page, which reads as a broken list rather
          than as an empty result. -->
-    <p v-else-if="!shownCount" class="muted text-sm">No containers match “{{ filter }}”.</p>
+    <EmptyState
+      v-else-if="!shownCount"
+      icon="search"
+      title="No containers match"
+      :body="`Nothing here has “${filter}” in its name, image, or project.`"
+    >
+      <template #action>
+        <BaseButton size="sm" @click="qs.$reset()">Clear the search</BaseButton>
+      </template>
+    </EmptyState>
 
     <div v-else class="space-y-6">
       <section v-for="[project, items] in groups" :key="project">
         <h2 v-if="project" class="eyebrow mb-2">{{ project }}</h2>
 
-        <div class="surface overflow-x-auto rounded-[var(--radius-card)]">
-          <table class="w-full table-fixed text-sm">
-            <!-- Fixed widths, declared once and identical for every project.
-                 Each project is its own <table>, and with the browser's automatic layout each
-                 one sized its columns to its own contents — so `api`'s CPU column landed
-                 in a different place from `web_devcontainer`'s, and the eye could not run
-                 down a column that did not stay still.
+        <DataTable :columns="columns" :rows="items" :row-key="(c) => c.id" :row-to="containerTo">
+          <!-- One status component, everywhere. Running is green — which sounds obvious until
+               you notice Dokploy renders a running container as a solid BLACK badge. -->
+          <template #cell-status="{ row: c }">
+            <StatusPill :status="containerStatus(c.state, c.status)" />
+            <div v-if="containerUptime(c.status)" class="subtle mt-1 text-xs">
+              up {{ containerUptime(c.status) }}
+            </div>
+          </template>
 
-                 The widths live on the header cells, not a <colgroup>: <col> elements map to
-                 columns by position with no idea which cells a breakpoint has hidden, so on a
-                 phone the actions column inherited CPU's 5rem and its buttons landed on top
-                 of the container names. -->
+          <template #cell-name="{ row: c }">
+            {{ c.service || c.name }}
+            <div class="subtle mt-0.5 truncate font-mono text-xs font-normal" :title="c.image">
+              {{ imageLabel(c.image) }}
+            </div>
+          </template>
 
-            <!-- The columns say what they are. Before, CPU and memory were two unlabelled
-                 numeric columns and the only way to tell them apart was to know which was
-                 which. -->
-            <thead>
-              <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-                <th class="eyebrow w-[9.5rem] px-4 py-2 text-left font-medium">Status</th>
-                <th class="eyebrow py-2 pr-4 text-left font-medium">Container</th>
-                <th class="eyebrow hidden w-20 py-2 pr-4 text-right font-medium md:table-cell">CPU</th>
-                <th class="eyebrow hidden w-24 py-2 pr-4 text-right font-medium md:table-cell">Memory</th>
-                <th class="eyebrow hidden w-52 py-2 pr-4 text-left font-medium lg:table-cell">Ports</th>
-                <th class="eyebrow w-12 py-2 pr-4 text-right font-medium md:w-[13rem]">
-                  <span class="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
+          <template #cell-cpu="{ row: c }">
+            <template v-if="statsById.get(c.id)">{{ statsById.get(c.id)!.cpu.toFixed(1) }}%</template>
+            <span v-else class="subtle">—</span>
+          </template>
 
-            <tbody>
-              <tr
-                v-for="c in items"
-                :key="c.id"
-                class="border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
-                :style="{ borderColor: 'var(--border)' }"
-              >
-                <!-- One status component, everywhere. Running is green — which sounds obvious
-                     until you notice Dokploy renders a running container as a solid BLACK
-                     badge, and colours "running" yellow because in their schema it means a
-                     build is in progress. -->
-                <td class="px-4 py-3">
-                  <StatusPill :status="containerStatus(c.state, c.status)" />
-                  <div v-if="containerUptime(c.status)" class="subtle mt-1 text-xs">
-                    up {{ containerUptime(c.status) }}
-                  </div>
-                </td>
+          <template #cell-memory="{ row: c }">
+            <template v-if="statsById.get(c.id)">{{ bytes(statsById.get(c.id)!.memory) }}</template>
+            <span v-else class="subtle">—</span>
+          </template>
 
-                <td class="py-3 pr-4">
-                  <RouterLink
-                    :to="{ name: 'container', params: { id: c.id }, query: c.node_id ? { node: c.node_id } : {} }"
-                    class="font-medium transition hover:text-[var(--accent-text)]"
-                  >
-                    {{ c.service || c.name }}
-                  </RouterLink>
-                  <div class="subtle mt-0.5 truncate font-mono text-xs">{{ c.image }}</div>
-                </td>
+          <template #cell-ports="{ row: c }">
+            <span :class="!ports(c) && 'subtle'">{{ ports(c) || '—' }}</span>
+          </template>
 
-                <td class="hidden py-3 pr-4 text-right font-mono text-xs md:table-cell">
-                  <template v-if="statsById.get(c.id)">
-                    {{ statsById.get(c.id)!.cpu.toFixed(1) }}%
-                  </template>
-                  <span v-else class="subtle">—</span>
-                </td>
-
-                <td class="muted hidden py-3 pr-4 text-right font-mono text-xs md:table-cell">
-                  <template v-if="statsById.get(c.id)">
-                    {{ bytes(statsById.get(c.id)!.memory) }}
-                  </template>
-                  <span v-else class="subtle">—</span>
-                </td>
-
-                <td class="subtle hidden py-3 pr-4 font-mono text-xs lg:table-cell">
-                  {{ ports(c) || '—' }}
-                </td>
-
-                <td class="py-3 pr-4">
-                  <ContainerActions
-                    :state="c.state"
-                    :name="c.service || c.name"
-                    :disabled="!session.can(Cap.ContainersEdit)"
-                    @action="(a) => act(c, a)"
-                  />
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+          <template #cell-actions="{ row: c }">
+            <ContainerActions
+              :state="c.state"
+              :name="c.service || c.name"
+              :disabled="!session.can(Cap.ContainersEdit)"
+              @action="(a) => act(c, a)"
+            />
+          </template>
+        </DataTable>
       </section>
     </div>
   </div>

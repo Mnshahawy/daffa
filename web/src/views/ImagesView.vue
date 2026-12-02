@@ -1,20 +1,37 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { bytes, daffa, type Image } from '@/lib/api'
 import { useSession } from '@/stores/session'
 import { confirm } from '@mnshahawy/daffa-console-ui'
-import { BaseButton } from '@mnshahawy/daffa-console-ui'
-import { EmptyState } from '@mnshahawy/daffa-console-ui'
-import { PageHeader } from '@mnshahawy/daffa-console-ui'
+import {
+  BaseButton,
+  DataTable,
+  EmptyState,
+  FilterBar,
+  PageHeader,
+  QuickFilters,
+  SearchInput,
+  defineColumns,
+  query,
+  toast,
+  useQueryState,
+} from '@mnshahawy/daffa-console-ui'
 import PruneButton from '@/components/PruneButton.vue'
-import { SearchInput } from '@mnshahawy/daffa-console-ui'
 import { Cap } from '@/lib/caps'
-import { toast } from '@mnshahawy/daffa-console-ui'
 
 const session = useSession()
 const qc = useQueryClient()
-const filter = ref('')
+
+// Filters and sort live in the URL: "the unused ones, biggest first" is the view people come
+// here for, and it should survive a reload and a pasted link.
+const qs = useQueryState({
+  q: query.string(),
+  usage: query.oneOf(['all', 'unused', 'in-use'] as const, 'all'),
+  sort: query.oneOf(['size', 'name'] as const, 'size'),
+  dir: query.oneOf(['desc', 'asc'] as const, 'desc'),
+})
+const filter = qs.q
 
 const { data: images, isLoading } = useQuery({
   queryKey: ['images', () => session.envId],
@@ -26,14 +43,43 @@ const { data: images, isLoading } = useQuery({
 // ask about an untagged image precisely when you cannot search for it by name.
 const shown = computed(() => {
   const q = filter.value.trim().toLowerCase()
-  if (!q) return images.value ?? []
-  return (images.value ?? []).filter(
+  const usage = qs.usage.value
+  const rows = (images.value ?? []).filter(
     (i) =>
-      i.id.toLowerCase().includes(q) ||
-      (i.tags ?? []).some((t) => t.toLowerCase().includes(q)) ||
-      (i.dangling && '<untagged>'.includes(q)),
+      (usage === 'all' || (usage === 'unused' ? !i.in_use : i.in_use)) &&
+      (!q ||
+        i.id.toLowerCase().includes(q) ||
+        (i.tags ?? []).some((t) => t.toLowerCase().includes(q)) ||
+        (i.dangling && '<untagged>'.includes(q))),
+  )
+  const dir = qs.dir.value === 'asc' ? 1 : -1
+  return [...rows].sort((a, b) =>
+    qs.sort.value === 'name' ? dir * label(a).localeCompare(label(b)) : dir * (a.size - b.size),
   )
 })
+
+const counts = computed(() => {
+  const all = images.value ?? []
+  const used = all.filter((i) => i.in_use).length
+  return { all: all.length, used, unused: all.length - used }
+})
+
+const sort = computed({
+  get: () => ({ key: qs.sort.value, dir: qs.dir.value }),
+  set: (v) => {
+    qs.sort.value = v.key as 'size' | 'name'
+    qs.dir.value = v.dir
+  },
+})
+
+// Size is the reason anybody opens this page: right-aligned with tabular figures so the big
+// ones stand out down the column rather than having to be read one by one.
+const columns = defineColumns([
+  { key: 'name', label: 'Image', width: 'stretch', sortable: true, primary: true },
+  { key: 'usage', label: 'Usage', width: '7rem' },
+  { key: 'size', label: 'Size', align: 'end', width: '7rem', sortable: true, hideBelow: 'md' },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
 
 const remove = useMutation({
   mutationFn: ({ id, force }: { id: string; force: boolean }) =>
@@ -81,16 +127,30 @@ async function onRemove(img: Image) {
   <div>
     <PageHeader
       title="Images"
-      :count="images ? (filter ? `${shown.length} of ${images.length}` : images.length) : undefined"
+      :count="images ? (shown.length !== images.length ? `${shown.length} of ${images.length}` : images.length) : undefined"
       :description="images ? `${bytes(reclaimable)} of this is not in use by any container.` : undefined"
     >
       <template #actions>
-        <SearchInput v-if="images?.length" v-model="filter" placeholder="Tag or id…" class="w-full sm:w-64" />
         <PruneButton target="images" label="Prune dangling" />
       </template>
     </PageHeader>
 
-    <p v-if="isLoading" class="muted text-sm">Loading…</p>
+    <FilterBar v-if="images?.length" :active="!qs.$isDefault('q', 'usage')" @clear="qs.$reset('q', 'usage')">
+      <template #search>
+        <SearchInput v-model="filter" placeholder="Tag or id…" />
+      </template>
+      <QuickFilters
+        v-model="qs.usage.value"
+        label="Filter by usage"
+        :options="[
+          { value: 'all', label: 'All', count: counts.all },
+          { value: 'in-use', label: 'In use', count: counts.used },
+          { value: 'unused', label: 'Unused', count: counts.unused },
+        ]"
+      />
+    </FilterBar>
+
+    <DataTable v-if="isLoading" :columns="columns" :rows="[]" :row-key="() => ''" loading />
 
     <EmptyState
       v-else-if="!images?.length"
@@ -99,70 +159,59 @@ async function onRemove(img: Image) {
       body="An image is the filesystem a container runs from. They arrive when you pull one or deploy a stack, and they stay on the host until something removes them."
     />
 
-    <p v-else-if="!shown.length" class="muted text-sm">No images match “{{ filter }}”.</p>
+    <EmptyState
+      v-else-if="!shown.length"
+      icon="search"
+      title="No images match"
+      body="Nothing on this cluster matches the search and filter above."
+    >
+      <template #action>
+        <BaseButton size="sm" @click="qs.$reset('q', 'usage')">Clear filters</BaseButton>
+      </template>
+    </EmptyState>
 
-    <div v-else class="surface overflow-x-auto rounded-[var(--radius-card)]">
-      <table class="w-full text-sm">
-        <!-- Size is the reason anybody opens this page. It is mono and right-aligned so the
-             big ones stand out down the column rather than having to be read one by one. -->
-        <thead>
-          <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-            <th class="eyebrow px-4 py-2 text-left font-medium">Image</th>
-            <th class="eyebrow py-2 pr-4 text-left font-medium">Usage</th>
-            <th class="eyebrow hidden py-2 pr-4 text-right font-medium md:table-cell">Size</th>
-            <th class="eyebrow py-2 pr-4 text-right font-medium">
-              <span class="sr-only">Actions</span>
-            </th>
-          </tr>
-        </thead>
+    <DataTable
+      v-else
+      v-model:sort="sort"
+      :columns="columns"
+      :rows="shown"
+      :row-key="(i) => i.id"
+    >
+      <template #cell-name="{ row: img }">
+        <span class="break-all" :class="img.dangling && 'muted font-normal italic'">{{ label(img) }}</span>
+        <!-- Size is why anybody opens this page, so when its column is hidden it moves into the
+             identity cell rather than off the screen. -->
+        <div class="subtle mt-0.5 font-mono text-xs font-normal">
+          {{ img.id.slice(7, 19) }}<span class="md:hidden"> · {{ bytes(img.size) }}</span>
+        </div>
+      </template>
 
-        <tbody>
-          <tr
-            v-for="img in shown"
-            :key="img.id"
-            class="border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
-            :style="{ borderColor: 'var(--border)' }"
-          >
-            <td class="py-3 pl-4 pr-4">
-              <div class="break-all font-medium" :class="img.dangling ? 'muted italic' : ''">
-                {{ label(img) }}
-              </div>
-              <!-- Size is why anybody opens this page, so when its column is hidden it moves
-                   into the identity cell rather than off the screen. -->
-              <div class="subtle mt-0.5 font-mono text-xs">
-                {{ img.id.slice(7, 19) }}<span class="md:hidden"> · {{ bytes(img.size) }}</span>
-              </div>
-            </td>
+      <template #cell-usage="{ row: img }">
+        <span
+          v-if="img.in_use"
+          class="rounded-md px-1.5 py-0.5 text-xs font-medium"
+          :style="{ background: 'var(--success-soft)', color: 'var(--success)' }"
+        >
+          in use
+        </span>
+        <span v-else class="subtle text-xs">unused</span>
+      </template>
 
-            <td class="py-3 pr-4">
-              <span
-                v-if="img.in_use"
-                class="rounded-md px-1.5 py-0.5 text-xs font-medium"
-                :style="{ background: 'var(--success-soft)', color: 'var(--success)' }"
-              >
-                in use
-              </span>
-              <span v-else class="subtle text-xs">unused</span>
-            </td>
+      <template #cell-size="{ row: img }">{{ bytes(img.size) }}</template>
 
-            <td class="muted hidden py-3 pr-4 text-right font-mono text-xs md:table-cell">{{ bytes(img.size) }}</td>
-
-            <td class="py-3 pr-4 text-right">
-              <!-- Removing an image destroys layers. Red, and it is the only red on the row. -->
-              <BaseButton
-                v-if="session.can(Cap.ImagesEdit)"
-                intent="danger"
-                size="xs"
-                :loading="remove.isPending.value && remove.variables.value?.id === img.id"
-                :disabled="remove.isPending.value"
-                @click="onRemove(img)"
-              >
-                Remove
-              </BaseButton>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+      <template #cell-actions="{ row: img }">
+        <!-- Removing an image destroys layers. Red, and the only red on the row. -->
+        <BaseButton
+          v-if="session.can(Cap.ImagesEdit)"
+          intent="danger"
+          size="xs"
+          :loading="remove.isPending.value && remove.variables.value?.id === img.id"
+          :disabled="remove.isPending.value"
+          @click="onRemove(img)"
+        >
+          Remove
+        </BaseButton>
+      </template>
+    </DataTable>
   </div>
 </template>
