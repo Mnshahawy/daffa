@@ -1,0 +1,354 @@
+<script setup lang="ts" generic="T">
+import { computed, getCurrentInstance } from 'vue'
+import { RouterLink } from 'vue-router'
+import type { RouteLocationRaw } from 'vue-router'
+import AppIcon from './AppIcon.vue'
+
+/**
+ * The one list table. Every list view used to hand-roll this exact markup — card, eyebrow
+ * header row, bordered rows, hover surface — so the markup lives once and a view declares
+ * columns instead.
+ *
+ * Cells render the row's field by default; a `#cell-<key>` slot overrides one column
+ * (formatting, pills, mono). `#empty` is the view's EmptyState, shown when nothing is loading
+ * and there are no rows. `#error` replaces the rows when the load failed. `#footer` sits inside
+ * the card under the rows — the Pager's home.
+ *
+ * Choices that each fix something a hand-rolled table got wrong:
+ *
+ * - **Reloading dims, it does not blank.** Swapping the rows for "Loading…" on every filter
+ *   keystroke or page turn collapses the page and throws away the scroll position. The old
+ *   rows stay, dimmed and `aria-busy`, until the new ones arrive. Only the very first load,
+ *   with nothing to show yet, draws placeholder rows — at the table's real shape, so the
+ *   layout does not jump when the data lands.
+ * - **A row that opens a page is a LINK.** `rowTo` makes the primary column a real
+ *   `<RouterLink>` stretched over the whole row, so cmd/ctrl-click and middle-click open a
+ *   tab and "copy link" works — none of which a click handler on a `<tr>` can do. Other
+ *   links, buttons and checkboxes in the row are lifted above the stretch and stay
+ *   clickable. Do not put a second link in the primary column's slot: anchors cannot nest.
+ * - **`@row` for rows that do something other than navigate** (open a drawer). Rows only read
+ *   as clickable when a handler is attached, and are then focusable and answer Enter/Space.
+ * - **Sorting is the server's job.** A sortable header emits `sort` (and `update:sort`, so
+ *   `v-model:sort` works); the table only draws the arrow. Sorting one cursor page in the
+ *   browser would put the wrong rows in the right order.
+ * - **Selection is keys, not rows.** `v-model:selected` is a Set of `rowKey` values, so it
+ *   survives a refetch that hands back new row objects. The header checkbox selects what is
+ *   on this page — the only rows the person can see.
+ */
+export interface Column {
+  key: string
+  label: string
+  /** Extra classes for the body cells of this column (e.g. 'font-mono text-xs'). */
+  cellClass?: string
+  /** Extra classes for the header cell. */
+  headClass?: string
+  /** Logical alignment, so it flips in a right-to-left page. Numbers go `end`. */
+  align?: 'start' | 'center' | 'end'
+  /**
+   * px (number), any CSS length (string), `stretch` (takes the slack; one per table, the
+   * column a reader scans by), or `auto`/absent (sized to content).
+   */
+  width?: number | string | 'stretch' | 'auto'
+  /** The header becomes a button that emits `sort` with this column's key. */
+  sortable?: boolean
+  /** One line with an ellipsis; the full text is the cell's tooltip. */
+  truncate?: boolean
+  /** With `rowTo`: this column carries the row's link. Default: the first column. */
+  link?: boolean
+}
+
+export interface SortState {
+  key: string
+  dir: 'asc' | 'desc'
+}
+
+type Key = string | number
+
+const props = withDefaults(
+  defineProps<{
+    columns: Column[]
+    rows: T[]
+    rowKey: (row: T) => Key
+    loading?: boolean
+    /** A failed load. When set, `#error` (or a plain message) is shown instead of the rows. */
+    error?: unknown
+    /** Extra classes for one row (e.g. dimming an inert row). */
+    rowClass?: (row: T) => string | undefined
+    /** Where a row leads. Makes the row a real link; undefined for a row that leads nowhere. */
+    rowTo?: (row: T) => RouteLocationRaw | undefined
+    /** The current server-side sort, for the header arrow. */
+    sort?: SortState | null
+    /** With selection on: a row that cannot be picked right now. Say why in one of its cells. */
+    isSelectable?: (row: T) => boolean
+    /** How many placeholder rows the first load draws. */
+    skeletonRows?: number
+  }>(),
+  { loading: false, error: undefined, skeletonRows: 5 },
+)
+
+const emit = defineEmits<{
+  row: [row: T]
+  sort: [sort: SortState]
+  'update:sort': [sort: SortState]
+}>()
+
+/** Selection is on when the caller binds `v-model:selected`. */
+const selected = defineModel<Set<Key>>('selected')
+
+// Vue exposes which listeners are bound via the vnode props; a table without a row handler
+// must not pretend its rows are buttons.
+const vnodeProps = computed(() => getCurrentInstance()?.vnode.props ?? {})
+const clickable = computed(() => !!vnodeProps.value.onRow)
+const selectable = computed(
+  () => selected.value !== undefined || 'selected' in vnodeProps.value || 'onUpdate:selected' in vnodeProps.value,
+)
+
+const linkKey = computed(() => (props.columns.find((c) => c.link) ?? props.columns[0])?.key)
+const hasStretch = computed(() => props.columns.some((c) => c.width === 'stretch'))
+const colspan = computed(() => props.columns.length + (selectable.value ? 1 : 0))
+
+const firstLoad = computed(() => props.loading && props.rows.length === 0 && !props.error)
+const showEmpty = computed(() => !props.loading && !props.error && props.rows.length === 0)
+
+function field(row: T, key: string): unknown {
+  return (row as Record<string, unknown>)[key]
+}
+
+function alignClass(c: Column): string {
+  return c.align === 'end' ? 'text-end' : c.align === 'center' ? 'text-center' : 'text-start'
+}
+
+function widthStyle(c: Column): Record<string, string> | undefined {
+  if (c.width === undefined || c.width === 'auto') return undefined
+  if (c.width === 'stretch') return { width: '100%', minWidth: '12rem' }
+  const w = typeof c.width === 'number' ? `${c.width}px` : c.width
+  return { width: w, minWidth: w, maxWidth: w }
+}
+
+function cellClasses(c: Column): unknown[] {
+  return [
+    'px-4 py-2.5',
+    alignClass(c),
+    c.cellClass,
+    c.truncate && 'max-w-0 truncate',
+    hasStretch.value && c.width !== 'stretch' && !c.truncate && 'whitespace-nowrap',
+  ]
+}
+
+function cellTitle(c: Column, row: T): string | undefined {
+  if (!c.truncate) return undefined
+  const v = field(row, c.key)
+  return v === null || v === undefined ? undefined : String(v)
+}
+
+// ── sort ────────────────────────────────────────────────────────────────────
+function ariaSort(c: Column): 'ascending' | 'descending' | 'none' | undefined {
+  if (!c.sortable) return undefined
+  if (props.sort?.key !== c.key) return 'none'
+  return props.sort.dir === 'asc' ? 'ascending' : 'descending'
+}
+
+function toggleSort(c: Column) {
+  const dir: SortState['dir'] = props.sort?.key === c.key && props.sort.dir === 'asc' ? 'desc' : 'asc'
+  const next = { key: c.key, dir }
+  emit('sort', next)
+  emit('update:sort', next)
+}
+
+// ── selection ───────────────────────────────────────────────────────────────
+const canPick = (row: T) => props.isSelectable?.(row) ?? true
+const pickable = computed(() => props.rows.filter(canPick).map(props.rowKey))
+const pickedHere = computed(() => pickable.value.filter((k) => selected.value?.has(k)).length)
+const allPicked = computed(() => pickable.value.length > 0 && pickedHere.value === pickable.value.length)
+const somePicked = computed(() => pickedHere.value > 0 && !allPicked.value)
+
+function isPicked(row: T): boolean {
+  return selected.value?.has(props.rowKey(row)) ?? false
+}
+
+function togglePick(row: T) {
+  if (!canPick(row)) return
+  const next = new Set(selected.value ?? [])
+  const k = props.rowKey(row)
+  if (next.has(k)) next.delete(k)
+  else next.add(k)
+  selected.value = next
+}
+
+function toggleAll() {
+  const next = new Set(selected.value ?? [])
+  if (allPicked.value) for (const k of pickable.value) next.delete(k)
+  else for (const k of pickable.value) next.add(k)
+  selected.value = next
+}
+
+// ── row activation ──────────────────────────────────────────────────────────
+// A click that landed on something interactive inside the row belongs to that thing.
+function fromControl(e: Event): boolean {
+  const t = e.target as Element | null
+  return !!t?.closest('a,button,input,select,textarea,label,[role="button"],[role="checkbox"]')
+}
+
+function onRowClick(e: MouseEvent, row: T) {
+  if (!clickable.value || fromControl(e)) return
+  emit('row', row)
+}
+
+function onRowKey(e: KeyboardEvent, row: T) {
+  if (!clickable.value || e.target !== e.currentTarget) return
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault()
+    emit('row', row)
+  }
+}
+
+function errorText(e: unknown): string {
+  if (typeof e === 'string' && e) return e
+  if (e instanceof Error && e.message) return e.message
+  return 'This list could not be loaded.'
+}
+</script>
+
+<template>
+  <slot v-if="showEmpty && $slots.empty" name="empty" />
+
+  <div v-else class="card overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm" :aria-busy="loading || undefined">
+        <thead>
+          <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
+            <th v-if="selectable" class="w-10 px-4 py-2.5">
+              <input
+                type="checkbox"
+                class="relative z-[1] align-middle accent-[var(--accent)]"
+                :checked="allPicked"
+                :indeterminate="somePicked"
+                :disabled="pickable.length === 0"
+                aria-label="Select all rows on this page"
+                @change="toggleAll"
+              />
+            </th>
+            <th
+              v-for="c in columns"
+              :key="c.key"
+              scope="col"
+              class="eyebrow px-4 py-2.5 font-medium"
+              :class="[alignClass(c), c.headClass]"
+              :style="widthStyle(c)"
+              :aria-sort="ariaSort(c)"
+            >
+              <button
+                v-if="c.sortable"
+                type="button"
+                class="-mx-1 inline-flex items-center gap-1 rounded px-1 uppercase tracking-[inherit] transition hover:text-[var(--text)]"
+                :class="sort?.key === c.key && 'text-[var(--text)]'"
+                @click="toggleSort(c)"
+              >
+                {{ c.label }}
+                <AppIcon
+                  name="chevronDown"
+                  class="size-3 shrink-0 transition-transform"
+                  :class="[
+                    sort?.key === c.key ? 'opacity-100' : 'opacity-0',
+                    sort?.key === c.key && sort.dir === 'asc' && 'rotate-180',
+                  ]"
+                />
+              </button>
+              <template v-else>{{ c.label }}</template>
+            </th>
+          </tr>
+        </thead>
+
+        <tbody v-if="error">
+          <tr>
+            <td :colspan="colspan" class="px-4 py-6">
+              <slot name="error" :error="error">
+                <p class="text-sm" role="alert" :style="{ color: 'var(--danger)' }">{{ errorText(error) }}</p>
+              </slot>
+            </td>
+          </tr>
+        </tbody>
+
+        <!-- First load: placeholder rows at the table's real shape. -->
+        <tbody v-else-if="firstLoad" aria-hidden="true">
+          <tr
+            v-for="i in skeletonRows"
+            :key="i"
+            class="border-b last:border-0"
+            :style="{ borderColor: 'var(--border)' }"
+          >
+            <td v-if="selectable" class="px-4 py-3" />
+            <td v-for="c in columns" :key="c.key" class="px-4 py-3" :class="alignClass(c)">
+              <span
+                class="inline-block h-3 animate-pulse rounded"
+                :style="{ background: 'var(--surface-sunken)', width: `${40 + ((i * 7 + c.key.length * 13) % 45)}%` }"
+              />
+            </td>
+          </tr>
+        </tbody>
+
+        <tbody v-else-if="rows.length === 0">
+          <tr>
+            <td :colspan="colspan" class="muted px-4 py-6 text-center text-sm">Nothing to show.</td>
+          </tr>
+        </tbody>
+
+        <tbody v-else class="transition-opacity" :class="loading && 'opacity-55'">
+          <tr
+            v-for="row in rows"
+            :key="rowKey(row)"
+            class="border-b transition last:border-0"
+            :class="[
+              (clickable || rowTo?.(row)) && 'cursor-pointer hover:bg-[var(--surface-sunken)]',
+              rowTo?.(row) && 'relative',
+              selectable && isPicked(row) && 'bg-[var(--accent-soft)]',
+              rowClass?.(row),
+            ]"
+            :style="{ borderColor: 'var(--border)' }"
+            :tabindex="clickable && !rowTo?.(row) ? 0 : undefined"
+            :role="clickable && !rowTo?.(row) ? 'button' : undefined"
+            @click="onRowClick($event, row)"
+            @keydown="onRowKey($event, row)"
+          >
+            <td v-if="selectable" class="w-10 px-4 py-2.5">
+              <input
+                type="checkbox"
+                class="relative z-[1] align-middle accent-[var(--accent)]"
+                :checked="isPicked(row)"
+                :disabled="!canPick(row)"
+                aria-label="Select row"
+                @change="togglePick(row)"
+              />
+            </td>
+            <td
+              v-for="c in columns"
+              :key="c.key"
+              :class="[
+                cellClasses(c),
+                rowTo?.(row) &&
+                  c.key !== linkKey &&
+                  '[&_:is(a,button,input,select,textarea,[role=button])]:relative [&_:is(a,button,input,select,textarea,[role=button])]:z-[1]',
+              ]"
+              :title="cellTitle(c, row)"
+            >
+              <!-- The stretched link: its ::after covers the row (the <tr> is the positioned
+                   ancestor), so the whole row is one real anchor. -->
+              <RouterLink
+                v-if="rowTo?.(row) && c.key === linkKey"
+                :to="rowTo(row)!"
+                class="rounded-sm after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-[var(--accent)]"
+              >
+                <slot :name="`cell-${c.key}`" :row="row">{{ field(row, c.key) ?? '—' }}</slot>
+              </RouterLink>
+              <slot v-else :name="`cell-${c.key}`" :row="row">{{ field(row, c.key) ?? '—' }}</slot>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div v-if="$slots.footer" class="border-t px-4 py-2" :style="{ borderColor: 'var(--border)' }">
+      <slot name="footer" />
+    </div>
+  </div>
+</template>

@@ -26,6 +26,37 @@ the copies drifting.
   `StatusPill`, `EmptyState`, `AppIcon` (+
   `iconPaths`), `CopyButton`, `Spinner`, `RailItem`, `ThemeToggle`, and the singleton
   hosts `ToastHost` / `ConfirmHost`.
+- **Lists** — `DataTable` (declared columns, `#cell-<key>` slots, server-side sort,
+  dim-while-reloading, row links via `rowTo`, optional `v-model:selected`, `#empty` /
+  `#error` / `#footer`), `Pager` (cursor Prev/Next, page size, "51–100 of ~1,240"),
+  `FilterBar` (search · filters · clear · actions in one row) and `QuickFilters`
+  (segmented, `aria-pressed`, optional counts).
+- **List state** — `usePagedList` (cursor token stack, stale-request cancellation, resets on
+  param change; knows nothing about your API) and `useQueryState` (typed refs two-way bound to
+  `route.query`; defaults stay out of the URL; same-tick writes merge into one
+  `router.replace`).
+
+  ```ts
+  const qs = useQueryState({ q: query.string(), size: query.number(50) })
+  const list = usePagedList({
+    params: () => ({ q: qs.q.value, size: qs.size.value }),
+    fetch: (p, token, signal) => api.things({ ...p, token }, { signal })
+      .then((r) => ({ items: r.things, next: r.next_token, total: r.total })),
+  })
+  ```
+  ```vue
+  <FilterBar :active="!qs.$isDefault('q')" @clear="qs.$reset('q')">
+    <template #search><SearchInput v-model="qs.q.value" /></template>
+  </FilterBar>
+  <DataTable :columns :rows="list.items.value" :row-key="(r) => r.id"
+             :loading="list.loading.value" :error="list.error.value" :row-to="(r) => `/things/${r.id}`">
+    <template #footer>
+      <Pager v-model:page-size="qs.size.value" :has-prev="list.hasPrev.value" :has-next="list.hasNext.value"
+             :loading="list.loading.value" :range-start="list.rangeStart.value" :count="list.count.value"
+             :total-estimate="list.total.value" @prev="list.prev" @next="list.next" />
+    </template>
+  </DataTable>
+  ```
 - **Channels** — `toast` (transient feedback, errors linger), `confirm` (typed/checkbox
   confirm flow), `theme` (system/light/dark with per-app storage key).
 - **Helpers** — `hasCap` (BigInt capability masking), `setTitle`, `ago` / `bytes` /
