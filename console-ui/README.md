@@ -17,7 +17,7 @@ the copies drifting.
 - **`styles/base.css`** — Tailwind v4 layer: cursor grammar, focus ring, `surface` /
   `card` / `eyebrow` / `field` / `pulse-ring` / `appear` utilities, and the `.btn` action
   grammar (primary / secondary / ghost / caution / danger / danger-solid × xs / sm / md).
-- **Components** — `BaseButton`, `Select`, `ComboBox`, `SearchInput`, `SecretInput`,
+- **Components** — `BaseButton`, `ComboBox`, `SearchInput`, `SecretInput`,
   `ListInput` (a `string[]` edited as removable chips, instead of a text field with a
   separator rule in the hint underneath), `Modal`, `WizardModal` (one long ordered form
   split into steps, with a rail that says how many there are before you commit to the
@@ -26,6 +26,12 @@ the copies drifting.
   `StatusPill`, `EmptyState`, `AppIcon` (+
   `iconPaths`), `CopyButton`, `Spinner`, `RailItem`, `ThemeToggle`, and the singleton
   hosts `ToastHost` / `ConfirmHost`.
+- **`Select`** — themed listbox with the native `<option>`/`<optgroup>` API, or an `options`
+  prop for descriptions, groups, disabled-with-reason, hidden search keywords and per-label
+  `dir`. The list is as wide as its widest option (at least the trigger, at most the
+  viewport); `fit` sizes the trigger the same way. A search box appears from 8 options
+  (`searchable` forces it); `load(query)` makes it an async lookup; `multiple` takes an
+  array model and shows chips.
 - **Lists** — `DataTable` (declared columns, `#cell-<key>` slots, server-side sort,
   dim-while-reloading, row links via `rowTo`, optional `v-model:selected`, `#empty` /
   `#error` / `#footer`), `Pager` (cursor Prev/Next, page size, "51–100 of ~1,240"),

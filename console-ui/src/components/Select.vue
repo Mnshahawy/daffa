@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Comment, Fragment, computed, nextTick, onBeforeUnmount, onMounted, ref, useSlots } from 'vue'
+import { Comment, Fragment, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, useSlots, watch } from 'vue'
 import type { VNode } from 'vue'
 import AppIcon from './AppIcon.vue'
 
@@ -7,42 +7,105 @@ import AppIcon from './AppIcon.vue'
  * A select whose dropdown is OURS, not the browser's.
  *
  * A native `<select>` can be restyled shut but not open: the popup it drops is drawn by the OS,
- * ignores every theme token, and against a dark console reads as a different application — the same
- * reason the ComboBox next to it is hand-rolled. So this is the ComboBox's popover with a
- * fixed set of choices instead of free text: one themed listbox, positioned the same way, animated
- * the same way, so a select and a combobox in the same row are visibly the same control.
+ * ignores every theme token, and against a dark console reads as a different application — the
+ * same reason the ComboBox next to it is hand-rolled. So this is a themed listbox, positioned and
+ * animated like the ComboBox's, so a select and a combobox in the same row are visibly the same
+ * control.
  *
- * The API is unchanged from the native version on purpose — the `<option>`s still go in the slot,
- * `v-model` (and `v-model.number`) still bind — so no call site had to be rewritten. The options are
- * read out of the slot's vnodes rather than rendered as DOM.
+ * Two ways to give it choices, and both stay supported:
+ *
+ * - `<option>` (and `<optgroup>`) children, exactly as with a native select — so call sites
+ *   written for the native control never had to change. The options are read out of the slot's
+ *   vnodes rather than rendered as DOM.
+ * - an `options` prop, for what an `<option>` cannot carry: a description line, a group, the
+ *   REASON an option is disabled (a greyed-out choice with no reason is a dead end), extra
+ *   search keywords, and a text direction for a label that must read left-to-right (an
+ *   address, a code) inside a right-to-left page.
+ *
+ * Sizing. The list is at least as wide as the trigger and otherwise as wide as its widest
+ * option, capped at the viewport. It used to be exactly trigger-width, which clipped every
+ * long option to "Addre…" in exactly the narrow filter selects where the person most needs to
+ * tell options apart. `fit` goes the other way for the trigger: it sizes itself to its widest
+ * option, so callers stop guessing a width class that is wrong as soon as an option is renamed.
+ *
+ * Search. A list long enough to scroll is found faster by typing, so past SEARCH_FROM options a
+ * filter input heads the list (force it with `searchable`). It matches label, description and
+ * keywords, ignoring case and accents; arrows and Enter work while typing.
+ *
+ * `load` makes it a lookup: options come from the caller as the person types (debounced,
+ * stale answers dropped), for sets too large to send up front. The chosen option's label is
+ * remembered, so the trigger keeps saying what was picked after the list moves on; `valueLabel`
+ * labels a value set before any lookup ran.
+ *
+ * `multiple` takes an array model, keeps the list open while picking, and shows the picks as
+ * chips in the trigger; Backspace on the trigger drops the last one.
  *
  * What a real `<select>` gave for free and this cannot: the mobile system picker, and native
- * `required` validation. `required` is kept as a prop for intent, but an empty submit is now caught
- * server-side and surfaced as a toast rather than blocked in the browser — the trade for a themed
- * list. The interactive-listbox ARIA (activedescendant, roles) is built by hand below.
+ * `required` validation. `required` is kept for intent (aria-required), but an empty submit is
+ * caught server-side — the trade for a themed list. The listbox ARIA is built by hand below.
  */
-const props = defineProps<{
-  modelValue: string | number
-  /** Populated by `v-model.number` — coerce the chosen option's value back to a number. */
-  modelModifiers?: { number?: boolean }
-  id?: string
-  required?: boolean
-  disabled?: boolean
-  /** Shown greyed when nothing is selected yet — the empty state of a "Choose a cluster…" select. */
-  placeholder?: string
-  /** Classes for the trigger button itself: density/type, e.g. `py-1 text-xs` for a compact one. */
-  selectClass?: string
-}>()
+type Value = string | number
 
-const emit = defineEmits<{ 'update:modelValue': [string | number]; change: [] }>()
+export interface SelectOption {
+  value: Value
+  label: string
+  /** A second, quieter line: what picking it means. */
+  description?: string
+  /** Heading the option is listed under. Options of one group should be contiguous. */
+  group?: string
+  disabled?: boolean
+  /** Why it cannot be picked right now. Shown under the label; implies `disabled`. */
+  disabledReason?: string
+  /** Extra text the search matches, never shown (an id, a code, a former name). */
+  keywords?: string
+  /** Trailing quiet text, e.g. a count. */
+  hint?: string
+  /** Base direction of the label: 'ltr' keeps an address or a code readable in an RTL page. */
+  dir?: 'ltr' | 'rtl' | 'auto'
+}
+
+const SEARCH_FROM = 8
+const DEBOUNCE_MS = 250
+
+const props = withDefaults(
+  defineProps<{
+    modelValue: Value | Value[] | null | undefined
+    /** Populated by `v-model.number` — coerce the chosen option's value back to a number. */
+    modelModifiers?: { number?: boolean }
+    options?: SelectOption[]
+    id?: string
+    /** Accessible name, when there is no `<label for>`. */
+    ariaLabel?: string
+    required?: boolean
+    disabled?: boolean
+    /** Shown greyed when nothing is selected yet — "Choose a cluster…". */
+    placeholder?: string
+    /** Classes for the trigger button itself: density/type, e.g. `py-1 text-xs`. */
+    selectClass?: string
+    /** Size the trigger to its widest option instead of to its container. */
+    fit?: boolean
+    /** Filter input in the list. Default: on from SEARCH_FROM options, and always with `load`. */
+    searchable?: boolean
+    searchPlaceholder?: string
+    emptyText?: string
+    /** Options fetched for the typed query (debounced). An empty query should return a default page. */
+    load?: (query: string) => Promise<SelectOption[]>
+    /** Label for a value whose option has not been loaded yet. */
+    valueLabel?: string
+    /** Array model, chips in the trigger. */
+    multiple?: boolean
+  }>(),
+  { searchable: undefined, searchPlaceholder: 'Search…', emptyText: 'No matches' },
+)
+
+const emit = defineEmits<{ 'update:modelValue': [Value | Value[]]; change: [] }>()
 
 const slots = useSlots()
+const uid = useId()
+const optionId = (i: number) => `${uid}-opt-${i}`
+const listId = `${uid}-list`
 
-interface Opt {
-  value: string | number
-  label: string
-  disabled: boolean
-}
+// ── options ─────────────────────────────────────────────────────────────────
 
 // The label text of an <option>, however its content was authored — a plain string, an
 // interpolation, or a mix — flattened to what the user reads.
@@ -57,42 +120,143 @@ function optionText(node: VNode): string {
   return ''
 }
 
-// Walk the slot's vnodes into a flat option list. A v-for arrives as a Fragment whose children are
-// the real options; a v-if that is false arrives as a Comment; both are seen through here.
-function walk(nodes: VNode[], out: Opt[]) {
+// Walk the slot's vnodes into a flat option list. A v-for arrives as a Fragment whose children
+// are the real options; a v-if that is false arrives as a Comment; both are seen through here.
+function walk(nodes: VNode[], out: SelectOption[], group?: string) {
   for (const n of nodes) {
     if (!n || n.type === Comment) continue
     if (n.type === Fragment) {
-      if (Array.isArray(n.children)) walk(n.children as VNode[], out)
+      if (Array.isArray(n.children)) walk(n.children as VNode[], out, group)
+      continue
+    }
+    const p = (n.props ?? {}) as Record<string, unknown>
+    if (n.type === 'optgroup') {
+      if (Array.isArray(n.children)) walk(n.children as VNode[], out, String(p.label ?? ''))
       continue
     }
     if (n.type === 'option') {
-      const p = (n.props ?? {}) as Record<string, unknown>
       out.push({
-        value: (p.value as string | number) ?? '',
+        value: (p.value as Value) ?? '',
         label: optionText(n).trim(),
         disabled: p.disabled != null && p.disabled !== false,
+        group,
       })
     }
   }
 }
 
-const options = computed<Opt[]>(() => {
-  const out: Opt[] = []
+const loaded = ref<SelectOption[]>([])
+
+const options = computed<SelectOption[]>(() => {
+  if (props.load) return loaded.value
+  if (props.options) return props.options
+  const out: SelectOption[] = []
   if (slots.default) walk(slots.default(), out)
   return out
 })
 
-const selected = computed(() => options.value.find((o) => String(o.value) === String(props.modelValue)))
-const display = computed(() => selected.value?.label ?? '')
+const isOff = (o: SelectOption) => !!(o.disabled || o.disabledReason)
+const key = (v: Value) => String(v)
 
-// A stable id per instance so each option can be pointed at by aria-activedescendant.
-const uid = ++seq
-const optionId = (i: number) => `sel-${uid}-opt-${i}`
+// Every option ever seen, so the trigger can still label a pick after a lookup moved on.
+const seen = new Map<string, SelectOption>()
+watch(
+  options,
+  (opts) => {
+    for (const o of opts) seen.set(key(o.value), o)
+  },
+  { immediate: true },
+)
 
+const values = computed<Value[]>(() => {
+  const m = props.modelValue
+  if (m === null || m === undefined) return []
+  return Array.isArray(m) ? m : [m]
+})
+const isSelected = (o: SelectOption) => values.value.some((v) => key(v) === key(o.value))
+
+function labelOf(v: Value): string | undefined {
+  // Read `options` so the label refreshes when the slot changes; `seen` alone is not reactive.
+  const o = options.value.find((x) => key(x.value) === key(v)) ?? seen.get(key(v))
+  return o?.label
+}
+
+const singleLabel = computed(() => {
+  if (props.multiple || !values.value.length) return ''
+  return labelOf(values.value[0]) ?? props.valueLabel ?? ''
+})
+const singleDir = computed(() =>
+  props.multiple || !values.value.length ? undefined : seen.get(key(values.value[0]))?.dir,
+)
+const chips = computed(() =>
+  props.multiple ? values.value.map((v) => ({ value: v, label: labelOf(v) ?? String(v) })) : [],
+)
+
+// ── search ──────────────────────────────────────────────────────────────────
+const searching = computed(() => props.searchable ?? (!!props.load || options.value.length >= SEARCH_FROM))
+const search = ref('')
+
+// Case- and accent-insensitive: "cafe" finds "Café", and Arabic matches with or without its
+// short-vowel marks.
+const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase()
+
+const filtered = computed(() => {
+  // A lookup's options are already the answer to the query.
+  if (props.load || !searching.value) return options.value
+  const q = fold(search.value.trim())
+  if (!q) return options.value
+  return options.value.filter((o) => fold(`${o.label}\n${o.description ?? ''}\n${o.keywords ?? ''}`).includes(q))
+})
+
+// Contiguous runs of one group, each rendered as a labelled role=group.
+const sections = computed(() => {
+  const out: { group?: string; items: { o: SelectOption; i: number }[] }[] = []
+  filtered.value.forEach((o, i) => {
+    const last = out[out.length - 1]
+    if (last && last.group === o.group) last.items.push({ o, i })
+    else out.push({ group: o.group, items: [{ o, i }] })
+  })
+  return out
+})
+
+// ── async lookup ────────────────────────────────────────────────────────────
+const lookingUp = ref(false)
+const lookupError = ref('')
+let lookupSeq = 0
+let lookupTimer: number | undefined
+
+function runLookup(q: string, wait: number) {
+  if (!props.load) return
+  window.clearTimeout(lookupTimer)
+  const mine = ++lookupSeq
+  lookingUp.value = true
+  lookupError.value = ''
+  lookupTimer = window.setTimeout(async () => {
+    try {
+      const res = await props.load!(q)
+      if (mine !== lookupSeq) return
+      loaded.value = res
+      active.value = firstEnabled()
+    } catch (e) {
+      if (mine !== lookupSeq) return
+      lookupError.value = e instanceof Error && e.message ? e.message : 'Could not load options.'
+    } finally {
+      if (mine === lookupSeq) lookingUp.value = false
+    }
+  }, wait)
+}
+
+watch(search, (q) => {
+  if (!open.value) return
+  if (props.load) runLookup(q.trim(), DEBOUNCE_MS)
+  else active.value = firstEnabled()
+})
+
+// ── popover ─────────────────────────────────────────────────────────────────
 const root = ref<HTMLElement>()
 const button = ref<HTMLButtonElement>()
 const panel = ref<HTMLElement>()
+const input = ref<HTMLInputElement>()
 const open = ref(false)
 const active = ref(-1)
 const style = ref<Record<string, string>>({})
@@ -100,56 +264,100 @@ const style = ref<Record<string, string>>({})
 const GAP = 6
 const EDGE = 8
 
-function place() {
+function place(lockWidth = false) {
   const trigger = root.value?.getBoundingClientRect()
   const el = panel.value
   if (!trigger || !el) return
-  const h = el.offsetHeight
+  const vw = document.documentElement.clientWidth
   const vh = document.documentElement.clientHeight
+  const minWidth = `${Math.min(trigger.width, vw - 2 * EDGE)}px`
+  // Measure at the width the content wants, no wider than the viewport.
+  el.style.minWidth = minWidth
+  const w = el.offsetWidth
+  const h = el.offsetHeight
   const roomBelow = vh - trigger.bottom - GAP
   const roomAbove = trigger.top - GAP
   const goTop = !(roomBelow >= h || roomBelow >= roomAbove)
   let top = goTop ? trigger.top - GAP - h : trigger.bottom + GAP
   top = Math.max(EDGE, Math.min(top, vh - h - EDGE))
-  style.value = { top: `${top}px`, left: `${trigger.left}px`, width: `${trigger.width}px` }
+  // Start-aligned with the trigger, slid back in when a wide list would run off the edge.
+  const left = Math.max(EDGE, Math.min(trigger.left, vw - w - EDGE))
+  style.value = {
+    top: `${top}px`,
+    left: `${left}px`,
+    minWidth,
+    maxWidth: `${vw - 2 * EDGE}px`,
+    // Pin the width once measured, so narrowing the list by typing does not make it jump.
+    ...(lockWidth || style.value.width ? { width: `${w}px` } : {}),
+  }
 }
 
-async function show() {
-  if (props.disabled || !options.value.length) return
+function firstEnabled(): number {
+  const sel = filtered.value.findIndex((o) => isSelected(o) && !isOff(o))
+  if (sel >= 0 && !search.value) return sel
+  return filtered.value.findIndex((o) => !isOff(o))
+}
+
+async function show(initial = '') {
+  if (props.disabled) return
+  if (!props.load && !options.value.length) return
   style.value = { top: '-9999px', left: '-9999px' }
+  search.value = initial
   open.value = true
+  if (props.load) runLookup(initial, initial ? DEBOUNCE_MS : 0)
   // Open ONTO the current choice, so the first arrow-key press moves from where you are.
-  active.value = options.value.findIndex((o) => String(o.value) === String(props.modelValue))
-  if (active.value < 0) active.value = options.value.findIndex((o) => !o.disabled)
+  active.value = firstEnabled()
   await nextTick()
-  place()
+  // A lookup's list changes size as answers come in; only a fixed list gets its width pinned.
+  place(!props.load)
+  if (searching.value) input.value?.focus()
   scrollActiveIntoView()
 }
 
-function close() {
+function close(refocus = false) {
   open.value = false
   active.value = -1
+  window.clearTimeout(lookupTimer)
+  lookupSeq++
+  lookingUp.value = false
+  if (refocus) button.value?.focus()
+}
+
+function coerce(v: Value): Value {
+  return props.modelModifiers?.number ? Number(v) : v
 }
 
 function choose(i: number) {
-  const opt = options.value[i]
-  if (!opt || opt.disabled) return
-  const v = props.modelModifiers?.number ? Number(opt.value) : opt.value
-  close()
-  button.value?.focus()
-  if (String(v) === String(props.modelValue)) return
+  const opt = filtered.value[i]
+  if (!opt || isOff(opt)) return
+  seen.set(key(opt.value), opt)
+  const v = coerce(opt.value)
+  if (props.multiple) {
+    const next = isSelected(opt) ? values.value.filter((x) => key(x) !== key(v)) : [...values.value, v]
+    emit('update:modelValue', next)
+    emit('change')
+    active.value = i
+    return
+  }
+  close(true)
+  if (values.value.length && key(v) === key(values.value[0])) return
   emit('update:modelValue', v)
+  emit('change')
+}
+
+function removeChip(v: Value) {
+  emit('update:modelValue', values.value.filter((x) => key(x) !== key(v)))
   emit('change')
 }
 
 // Skip disabled options when moving, so the highlight never lands somewhere Enter would refuse.
 function move(delta: number) {
-  const opts = options.value
+  const opts = filtered.value
   if (!opts.length) return
   let i = active.value
   for (let step = 0; step < opts.length; step++) {
     i = (i + delta + opts.length) % opts.length
-    if (!opts[i].disabled) break
+    if (!isOff(opts[i])) break
   }
   active.value = i
   scrollActiveIntoView()
@@ -160,66 +368,88 @@ async function scrollActiveIntoView() {
   panel.value?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' })
 }
 
-// Type a few letters to jump to a matching option, the way a native select does. The buffer
-// clears itself after a pause so a new word starts fresh.
+// Type a few letters to jump to a matching option, the way a native select does — for lists
+// short enough to have no search box. The buffer clears itself after a pause.
 let typeahead = ''
 let typeaheadTimer: number | undefined
-function onType(key: string) {
-  typeahead += key.toLowerCase()
+function onType(k: string) {
+  typeahead += k.toLowerCase()
   window.clearTimeout(typeaheadTimer)
   typeaheadTimer = window.setTimeout(() => (typeahead = ''), 600)
-  const i = options.value.findIndex((o) => !o.disabled && o.label.toLowerCase().startsWith(typeahead))
-  if (i >= 0) {
-    if (open.value) {
-      active.value = i
-      scrollActiveIntoView()
-    } else {
-      choose(i)
-    }
+  const i = filtered.value.findIndex((o) => !isOff(o) && o.label.toLowerCase().startsWith(typeahead))
+  if (i < 0) return
+  if (open.value) {
+    active.value = i
+    scrollActiveIntoView()
+  } else if (!props.multiple) {
+    choose(i)
   }
 }
 
-function onKey(e: KeyboardEvent) {
+// Keys shared by the trigger and the search input.
+function navKey(e: KeyboardEvent): boolean {
   switch (e.key) {
     case 'ArrowDown':
       e.preventDefault()
       open.value ? move(1) : show()
-      break
+      return true
     case 'ArrowUp':
       e.preventDefault()
       open.value ? move(-1) : show()
-      break
+      return true
+    case 'Enter':
+      if (!open.value) return false
+      e.preventDefault()
+      choose(active.value)
+      return true
+    case 'Escape':
+      if (!open.value) return false
+      e.preventDefault()
+      e.stopPropagation()
+      close(true)
+      return true
+    case 'Tab':
+      close()
+      return false
+  }
+  return false
+}
+
+function onTriggerKey(e: KeyboardEvent) {
+  if (navKey(e)) return
+  switch (e.key) {
     case 'Home':
-      if (open.value) {
-        e.preventDefault()
-        active.value = -1
-        move(1)
-      }
-      break
     case 'End':
       if (open.value) {
         e.preventDefault()
-        active.value = 0
-        move(-1)
+        active.value = e.key === 'Home' ? -1 : 0
+        move(e.key === 'Home' ? 1 : -1)
       }
-      break
-    case 'Enter':
+      return
     case ' ':
       e.preventDefault()
       open.value ? choose(active.value) : show()
-      break
-    case 'Escape':
-      if (open.value) {
+      return
+    case 'Backspace':
+      if (props.multiple && values.value.length) {
         e.preventDefault()
-        close()
+        removeChip(values.value[values.value.length - 1])
       }
-      break
-    case 'Tab':
-      close()
-      break
-    default:
-      if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) onType(e.key)
+      return
   }
+  if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    // With a search box, the first letter typed on the closed trigger starts the search.
+    if (!open.value && searching.value) {
+      e.preventDefault()
+      show(e.key)
+    } else {
+      onType(e.key)
+    }
+  }
+}
+
+function onSearchKey(e: KeyboardEvent) {
+  navKey(e)
 }
 
 function toggle() {
@@ -235,6 +465,13 @@ function onReflow() {
   if (open.value) place()
 }
 
+// A lookup's answers change the list's height; keep it attached to the trigger.
+watch(filtered, async () => {
+  if (!open.value) return
+  await nextTick()
+  place()
+})
+
 onMounted(() => {
   document.addEventListener('pointerdown', onDocPointer)
   window.addEventListener('scroll', onReflow, true)
@@ -245,32 +482,80 @@ onBeforeUnmount(() => {
   window.removeEventListener('scroll', onReflow, true)
   window.removeEventListener('resize', onReflow)
   window.clearTimeout(typeaheadTimer)
+  window.clearTimeout(lookupTimer)
 })
 </script>
 
-<script lang="ts">
-let seq = 0
-</script>
-
 <template>
-  <div ref="root" class="relative">
+  <div ref="root" class="relative" :class="fit && 'w-max max-w-full'">
     <button
       :id="id"
       ref="button"
       type="button"
-      class="field flex items-center pr-9 text-left"
-      :class="selectClass"
+      class="field flex items-center pr-9 text-start"
+      :class="[selectClass, multiple && chips.length && 'flex-wrap gap-1 py-1']"
       :disabled="disabled"
       role="combobox"
       aria-haspopup="listbox"
+      :aria-controls="open ? listId : undefined"
+      :aria-label="ariaLabel"
       :aria-expanded="open"
       :aria-required="required || undefined"
-      :aria-activedescendant="open && active >= 0 ? optionId(active) : undefined"
+      :aria-activedescendant="open && !searching && active >= 0 ? optionId(active) : undefined"
       @click="toggle"
-      @keydown="onKey"
+      @keydown="onTriggerKey"
     >
-      <span class="min-w-0 flex-1 truncate" :class="!selected && 'text-[var(--text-subtle)]'">
-        {{ display || placeholder }}
+      <template v-if="multiple && chips.length">
+        <span
+          v-for="c in chips"
+          :key="String(c.value)"
+          class="inline-flex max-w-full items-center gap-1 rounded-md py-0.5 pl-1.5 pr-1 text-xs"
+          :style="{ background: 'var(--surface-raised)', border: '1px solid var(--border)' }"
+        >
+          <span class="truncate">{{ c.label }}</span>
+          <!-- Not a button (buttons cannot nest); the keyboard path is the list or Backspace. -->
+          <span
+            class="subtle rounded hover:text-[var(--text)]"
+            aria-hidden="true"
+            title="Remove"
+            @click.stop="removeChip(c.value)"
+          >
+            <AppIcon name="x" class="size-3" />
+          </span>
+        </span>
+      </template>
+
+      <!-- With `fit`, every label is stacked invisibly in the same grid cell, so the trigger
+           takes the width of the widest one without measuring anything in script. -->
+      <span v-else class="grid min-w-0 flex-1">
+        <span
+          class="col-start-1 row-start-1 truncate"
+          :class="!singleLabel && 'text-[var(--text-subtle)]'"
+          :dir="singleDir"
+        >
+          {{ singleLabel || placeholder || '\u00a0' }}
+        </span>
+        <template v-if="fit">
+          <span
+            v-for="(o, i) in options"
+            :key="i"
+            class="invisible col-start-1 row-start-1 h-0 overflow-hidden whitespace-nowrap"
+            aria-hidden="true"
+          >
+            {{ o.label }}
+          </span>
+          <span
+            v-if="placeholder"
+            class="invisible col-start-1 row-start-1 h-0 overflow-hidden whitespace-nowrap"
+            aria-hidden="true"
+          >
+            {{ placeholder }}
+          </span>
+        </template>
+      </span>
+
+      <span v-if="multiple && chips.length === 0" class="text-[var(--text-subtle)]">
+        {{ placeholder || '\u00a0' }}
       </span>
     </button>
 
@@ -289,41 +574,122 @@ let seq = 0
         leave-active-class="transition duration-75 ease-in"
         leave-to-class="opacity-0"
       >
-        <ul
+        <div
           v-if="open"
           ref="panel"
-          class="fixed z-40 max-h-60 overflow-auto rounded-xl p-1 shadow-[var(--shadow-overlay)]"
+          class="fixed z-40 flex w-max flex-col overflow-hidden rounded-xl shadow-[var(--shadow-overlay)]"
           :style="{ ...style, background: 'var(--surface-overlay)', border: '1px solid var(--border)' }"
-          role="listbox"
         >
-          <li
-            v-for="(o, i) in options"
-            :id="optionId(i)"
-            :key="i"
-            :data-active="i === active"
-            role="option"
-            :aria-selected="String(o.value) === String(modelValue)"
-            :aria-disabled="o.disabled || undefined"
-            class="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm"
-            :class="[
-              o.disabled
-                ? 'cursor-default text-[var(--text-subtle)]'
-                : i === active
-                  ? 'cursor-pointer bg-[var(--surface-sunken)]'
-                  : 'cursor-pointer',
-            ]"
-            @mouseenter="!o.disabled && (active = i)"
-            @click="choose(i)"
+          <div v-if="searching" class="border-b p-1.5" :style="{ borderColor: 'var(--border)' }">
+            <div class="relative">
+              <AppIcon
+                name="search"
+                class="subtle pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2"
+              />
+              <input
+                ref="input"
+                v-model="search"
+                type="text"
+                class="field py-1.5 pl-8 text-sm"
+                :placeholder="searchPlaceholder"
+                role="combobox"
+                aria-autocomplete="list"
+                :aria-controls="listId"
+                aria-expanded="true"
+                :aria-label="searchPlaceholder"
+                :aria-activedescendant="active >= 0 ? optionId(active) : undefined"
+                data-cursor="text"
+                autocomplete="off"
+                spellcheck="false"
+                @keydown="onSearchKey"
+              />
+            </div>
+          </div>
+
+          <div
+            :id="listId"
+            class="max-h-72 overflow-auto p-1"
+            role="listbox"
+            :aria-multiselectable="multiple || undefined"
+            :aria-busy="lookingUp || undefined"
           >
-            <span class="min-w-0 flex-1 truncate">{{ o.label }}</span>
-            <!-- The current choice is marked, the one thing a fixed list has that a combobox does not. -->
-            <AppIcon
-              v-if="String(o.value) === String(modelValue) && !o.disabled"
-              name="check"
-              class="size-3.5 shrink-0 text-[var(--accent-text)]"
-            />
-          </li>
-        </ul>
+            <div
+              v-for="(s, si) in sections"
+              :key="si"
+              :role="s.group ? 'group' : undefined"
+              :aria-labelledby="s.group ? `${uid}-g${si}` : undefined"
+            >
+              <div
+                v-if="s.group"
+                :id="`${uid}-g${si}`"
+                class="eyebrow px-2.5 pb-1 pt-2"
+                role="presentation"
+              >
+                {{ s.group }}
+              </div>
+              <div
+                v-for="{ o, i } in s.items"
+                :id="optionId(i)"
+                :key="i"
+                :data-active="i === active"
+                role="option"
+                :aria-selected="isSelected(o)"
+                :aria-disabled="isOff(o) || undefined"
+                class="flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-sm"
+                :class="[
+                  isOff(o)
+                    ? 'cursor-default text-[var(--text-subtle)]'
+                    : i === active
+                      ? 'cursor-pointer bg-[var(--surface-sunken)]'
+                      : 'cursor-pointer',
+                ]"
+                :title="o.disabledReason"
+                @mouseenter="!isOff(o) && (active = i)"
+                @mousedown.prevent
+                @click="choose(i)"
+              >
+                <span v-if="multiple" class="mt-0.5 grid size-3.5 shrink-0 place-items-center rounded border"
+                  :style="{
+                    borderColor: isSelected(o) ? 'var(--accent)' : 'var(--border-strong)',
+                    background: isSelected(o) ? 'var(--accent)' : 'transparent',
+                    color: 'var(--accent-contrast)',
+                  }"
+                  aria-hidden="true"
+                >
+                  <AppIcon v-if="isSelected(o)" name="check" class="size-2.5" />
+                </span>
+                <span class="flex min-w-0 flex-1 flex-col">
+                  <span class="truncate" :dir="o.dir">{{ o.label }}</span>
+                  <span
+                    v-if="o.disabledReason || o.description"
+                    class="text-xs"
+                    :class="o.disabledReason ? 'subtle italic' : 'muted'"
+                  >
+                    {{ o.disabledReason || o.description }}
+                  </span>
+                </span>
+                <span v-if="o.hint" class="subtle mt-0.5 shrink-0 font-mono text-xs tabular-nums">{{ o.hint }}</span>
+                <!-- The current choice is marked, the one thing a fixed list has that a combobox does not. -->
+                <AppIcon
+                  v-if="!multiple && isSelected(o) && !isOff(o)"
+                  name="check"
+                  class="mt-0.5 size-3.5 shrink-0 text-[var(--accent-text)]"
+                />
+              </div>
+            </div>
+
+            <div v-if="lookingUp && !filtered.length" class="subtle flex items-center gap-2 px-2.5 py-1.5 text-sm" role="status">
+              <span class="size-3 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
+              Searching…
+            </div>
+            <div v-else-if="lookupError" class="px-2.5 py-1.5 text-sm" role="alert" :style="{ color: 'var(--danger)' }">
+              {{ lookupError }}
+            </div>
+            <div v-else-if="!filtered.length" class="subtle px-2.5 py-1.5 text-sm" role="status">
+              {{ emptyText }}
+            </div>
+          </div>
+        </div>
       </Transition>
     </Teleport>
   </div>
