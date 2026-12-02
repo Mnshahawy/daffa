@@ -37,6 +37,11 @@ the copies drifting.
   `#error` / `#footer`), `Pager` (cursor Prev/Next, page size, "51–100 of ~1,240"),
   `FilterBar` (search · filters · clear · actions in one row) and `QuickFilters`
   (segmented, `aria-pressed`, optional counts).
+- **Detail pages** — `DetailHeader` (PageHeader + status pills beside the title + a
+  key-facts row + actions), `KeyValueList` (`<dl>` grid: mono, copy, links, a dash for
+  empty, `#value-<key>` overrides), `Tabs` (lazy panels as `#<key>` slots kept alive once
+  opened, counts with a tone, optional `syncQuery: 'tab'`). `PageHeader` gained a `#meta`
+  slot beside the title and a default slot under the description.
 - **List state** — `usePagedList` (cursor token stack, stale-request cancellation, resets on
   param change; knows nothing about your API) and `useQueryState` (typed refs two-way bound to
   `route.query`; defaults stay out of the URL; same-tick writes merge into one

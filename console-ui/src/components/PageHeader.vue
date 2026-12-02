@@ -50,6 +50,9 @@ defineProps<{
         {{ count }}
       </span>
 
+      <!-- Beside the title: what it IS right now (status pills). DetailHeader fills this. -->
+      <slot name="meta" />
+
       <!-- Actions sit on the title line, right-aligned. They are the reason you came. -->
       <div class="ml-auto flex flex-wrap items-center gap-2">
         <slot name="actions" />
@@ -59,5 +62,8 @@ defineProps<{
     <p v-if="description" class="muted mt-1.5 max-w-2xl text-sm leading-relaxed">
       {{ description }}
     </p>
+
+    <!-- Under the title and description: a key-facts row, a notice. -->
+    <slot />
   </header>
 </template>
