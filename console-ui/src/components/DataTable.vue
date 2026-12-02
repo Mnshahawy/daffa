@@ -77,6 +77,17 @@ export interface Column {
   primary?: boolean
   /** Identifiers, hashes, addresses: monospaced, optically matched to the sans. */
   mono?: boolean
+  /** Below this breakpoint the column is not drawn (put its value in another cell's second line). */
+  hideBelow?: 'sm' | 'md' | 'lg' | 'xl'
+  /** The header says it only to screen readers ("Actions"). */
+  hideLabel?: boolean
+  /**
+   * Row actions: drawn only for the row under the pointer or holding focus, on devices that
+   * can hover. A list of 200 rows each wearing a red Remove is a wall of alarm in which the
+   * one row you mean is hard to find; this keeps the colour grammar and shows it where it is
+   * aimed. Touch screens, which cannot hover, always see them.
+   */
+  reveal?: boolean
 }
 
 export interface SortState {
@@ -187,8 +198,20 @@ function widthStyle(c: Column): Record<string, string> | undefined {
   return { width: w, minWidth: w, maxWidth: w }
 }
 
+// Literal class names so Tailwind's scanner finds them.
+const hideClass = {
+  sm: 'hidden sm:table-cell',
+  md: 'hidden md:table-cell',
+  lg: 'hidden lg:table-cell',
+  xl: 'hidden xl:table-cell',
+} as const
+const revealClass =
+  '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/row:opacity-100 [@media(hover:hover)]:focus-within:opacity-100 transition-opacity'
+
 function cellClasses(c: Column): unknown[] {
   return [
+    c.hideBelow && hideClass[c.hideBelow],
+    c.reveal && revealClass,
     pad.value,
     alignClass(c),
     isPrimary(c) && 'font-medium',
@@ -330,7 +353,7 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
               :key="c.key"
               scope="col"
               class="eyebrow whitespace-nowrap align-bottom font-medium"
-              :class="[pad, alignClass(c), c.headClass]"
+              :class="[pad, alignClass(c), c.hideBelow && hideClass[c.hideBelow], c.headClass]"
               :style="widthStyle(c)"
               :aria-sort="ariaSort(c)"
             >
@@ -351,6 +374,7 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
                   ]"
                 />
               </button>
+              <span v-else-if="c.hideLabel" class="sr-only">{{ c.label }}</span>
               <template v-else>{{ c.label }}</template>
             </th>
             <th v-if="toggleCell" class="w-px whitespace-nowrap py-1.5 pl-0 pr-2 text-end align-bottom">
@@ -393,7 +417,12 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
             :style="{ borderColor: 'var(--border)' }"
           >
             <td v-if="checks" class="py-3 pl-4 pr-0" />
-            <td v-for="c in columns" :key="c.key" class="px-4 py-3" :class="alignClass(c)">
+            <td
+              v-for="c in columns"
+              :key="c.key"
+              class="px-4 py-3"
+              :class="[alignClass(c), c.hideBelow && hideClass[c.hideBelow]]"
+            >
               <span
                 class="inline-block h-3 animate-pulse rounded"
                 :style="{ background: 'var(--surface-sunken)', width: `${40 + ((i * 7 + c.key.length * 13) % 45)}%` }"
@@ -413,7 +442,7 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
           <tr
             v-for="row in rows"
             :key="rowKey(row)"
-            class="border-b transition last:border-0"
+            class="group/row border-b transition last:border-0"
             :class="[
               ((clickable && live(row)) || linkOf(row)) && 'cursor-pointer hover:bg-[var(--surface-sunken)]',
               linkOf(row) && 'relative',
