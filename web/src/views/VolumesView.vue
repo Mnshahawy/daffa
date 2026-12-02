@@ -1,20 +1,37 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { bytes, daffa, type Volume } from '@/lib/api'
 import { useSession } from '@/stores/session'
-import { confirm } from '@mnshahawy/daffa-console-ui'
-import { toast } from '@mnshahawy/daffa-console-ui'
-import { BaseButton } from '@mnshahawy/daffa-console-ui'
-import { EmptyState } from '@mnshahawy/daffa-console-ui'
-import { PageHeader } from '@mnshahawy/daffa-console-ui'
+import {
+  BaseButton,
+  DataTable,
+  EmptyState,
+  FilterBar,
+  PageHeader,
+  QuickFilters,
+  SearchInput,
+  confirm,
+  defineColumns,
+  query,
+  toast,
+  useQueryState,
+} from '@mnshahawy/daffa-console-ui'
 import PruneButton from '@/components/PruneButton.vue'
-import { SearchInput } from '@mnshahawy/daffa-console-ui'
 import { Cap } from '@/lib/caps'
 
 const session = useSession()
 const qc = useQueryClient()
-const filter = ref('')
+
+// In the URL: "the unused ones" is the view people open this page for, usually more than once
+// while they work down the list, and it should survive a reload.
+const qs = useQueryState({
+  q: query.string(),
+  usage: query.oneOf(['all', 'mounted', 'unused'] as const, 'all'),
+  sort: query.oneOf(['name', 'size'] as const, 'name'),
+  dir: query.oneOf(['asc', 'desc'] as const, 'asc'),
+})
+const filter = qs.q
 
 const { data: volumes, isLoading } = useQuery({
   queryKey: ['volumes', () => session.envId],
@@ -72,13 +89,44 @@ const backedUp = computed(() => {
 // question, and the answer is not in the volume's own (often hash-shaped) name.
 const shown = computed(() => {
   const q = filter.value.trim().toLowerCase()
-  if (!q) return volumes.value ?? []
-  return (volumes.value ?? []).filter(
+  const usage = qs.usage.value
+  const rows = (volumes.value ?? []).filter(
     (v) =>
-      v.name.toLowerCase().includes(q) ||
-      (v.used_by ?? []).some((c) => c.toLowerCase().includes(q)),
+      (usage === 'all' || (usage === 'unused' ? isUnused(v) : !!v.used_by?.length)) &&
+      (!q ||
+        v.name.toLowerCase().includes(q) ||
+        (v.used_by ?? []).some((c) => c.toLowerCase().includes(q))),
+  )
+  const dir = qs.dir.value === 'asc' ? 1 : -1
+  // Size is -1 when Docker did not measure it; those sort as smallest rather than scattering.
+  return [...rows].sort((a, b) =>
+    qs.sort.value === 'size' ? dir * (a.size - b.size) : dir * a.name.localeCompare(b.name),
   )
 })
+
+const sort = computed({
+  get: () => ({ key: qs.sort.value, dir: qs.dir.value }),
+  set: (v) => {
+    qs.sort.value = v.key as 'name' | 'size'
+    qs.dir.value = v.dir
+  },
+})
+
+const counts = computed(() => {
+  const all = volumes.value ?? []
+  return {
+    all: all.length,
+    mounted: all.filter((v) => v.used_by?.length).length,
+    unused: all.filter(isUnused).length,
+  }
+})
+
+const columns = defineColumns([
+  { key: 'name', label: 'Volume', width: 'stretch', sortable: true, primary: true },
+  { key: 'used', label: 'Mounted by', width: '14rem' },
+  { key: 'size', label: 'Size', align: 'end', width: '6rem', sortable: true, hideBelow: 'md' },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
 
 // The refusal has to reach the person: a volume a source or an enabled backup job
 // references is refused server-side, and the error names what to detach first.
@@ -100,7 +148,7 @@ const kept = (name: string) =>
   sourced.value.has(name) || backedUp.value.has(name) || certified.value.has(name)
 const isUnused = (v: Volume) => !v.used_by?.length && !kept(v.name) && !v.system
 
-const orphaned = computed(() => (volumes.value ?? []).filter(isUnused).length)
+const orphaned = computed(() => counts.value.unused)
 
 async function onRemove(v: Volume) {
   // A volume is DATA. Deleting one is not like deleting a container, and the dialog
@@ -125,7 +173,7 @@ async function onRemove(v: Volume) {
   <div>
     <PageHeader
       title="Volumes"
-      :count="volumes ? (filter ? `${shown.length} of ${volumes.length}` : volumes.length) : undefined"
+      :count="volumes ? (shown.length !== volumes.length ? `${shown.length} of ${volumes.length}` : volumes.length) : undefined"
       :description="
         volumes?.length
           ? orphaned === 1
@@ -135,17 +183,26 @@ async function onRemove(v: Volume) {
       "
     >
       <template #actions>
-        <SearchInput
-          v-if="volumes?.length"
-          v-model="filter"
-          placeholder="Name or container…"
-          class="w-full sm:w-64"
-        />
         <PruneButton target="volumes" label="Prune anonymous" />
       </template>
     </PageHeader>
 
-    <p v-if="isLoading" class="muted text-sm">Loading…</p>
+    <FilterBar v-if="volumes?.length" :active="!qs.$isDefault('q', 'usage')" @clear="qs.$reset('q', 'usage')">
+      <template #search>
+        <SearchInput v-model="filter" placeholder="Name or container…" />
+      </template>
+      <QuickFilters
+        v-model="qs.usage.value"
+        label="Filter by usage"
+        :options="[
+          { value: 'all', label: 'All', count: counts.all },
+          { value: 'mounted', label: 'Mounted', count: counts.mounted },
+          { value: 'unused', label: 'Unused', count: counts.unused },
+        ]"
+      />
+    </FilterBar>
+
+    <DataTable v-if="isLoading" :columns="columns" :rows="[]" :row-key="() => ''" loading />
 
     <EmptyState
       v-else-if="!volumes?.length"
@@ -154,104 +211,92 @@ async function onRemove(v: Volume) {
       body="A volume is where a container's data outlives the container. Compose creates them on the first deploy; nothing here is deleted when a stack comes down."
     />
 
-    <p v-else-if="!shown.length" class="muted text-sm">No volumes match “{{ filter }}”.</p>
+    <EmptyState
+      v-else-if="!shown.length"
+      icon="search"
+      title="No volumes match"
+      body="Nothing on this cluster matches the search and filter above."
+    >
+      <template #action>
+        <BaseButton size="sm" @click="qs.$reset('q', 'usage')">Clear filters</BaseButton>
+      </template>
+    </EmptyState>
 
-    <div v-else class="surface overflow-x-auto rounded-[var(--radius-card)]">
-      <table class="w-full text-sm">
-        <thead>
-          <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-            <th class="eyebrow px-4 py-2 text-left font-medium">Volume</th>
-            <th class="eyebrow py-2 pr-4 text-left font-medium">Mounted by</th>
-            <th class="eyebrow hidden py-2 pr-4 text-right font-medium md:table-cell">Size</th>
-            <th class="eyebrow py-2 pr-4 text-right font-medium">
-              <span class="sr-only">Actions</span>
-            </th>
-          </tr>
-        </thead>
-
-        <tbody>
-          <tr
-            v-for="v in shown"
-            :key="v.name"
-            class="border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
-            :style="{ borderColor: 'var(--border)' }"
+    <DataTable v-else v-model:sort="sort" :columns="columns" :rows="shown" :row-key="(v) => v.name">
+      <template #cell-name="{ row: v }">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="break-all">{{ v.name }}</span>
+          <!-- The declared attachments, so the list shows each volume for what it is.
+               Declared, never inferred: nothing here guesses from the name. -->
+          <span
+            v-if="sourced.has(v.name)"
+            class="rounded-md px-1.5 py-0.5 text-xs font-medium"
+            :style="{ background: 'var(--accent-soft)', color: 'var(--accent-text)' }"
+            title="A volume source keeps this volume in sync from git — its contents are disposable copies of the repo"
           >
-            <td class="py-3 pl-4 pr-4">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="break-all font-medium">{{ v.name }}</span>
-                <!-- The declared attachments, so the list shows each volume for what it is.
-                     Declared, never inferred: nothing here guesses from the name. -->
-                <span
-                  v-if="sourced.has(v.name)"
-                  class="rounded-md px-1.5 py-0.5 text-xs font-medium"
-                  :style="{ background: 'var(--accent-soft)', color: 'var(--accent-text)' }"
-                  title="A volume source keeps this volume in sync from git — its contents are disposable copies of the repo"
-                >
-                  sourced
-                </span>
-                <span
-                  v-if="backedUp.has(v.name)"
-                  class="rounded-md px-1.5 py-0.5 text-xs font-medium"
-                  :style="{ background: 'var(--success-soft)', color: 'var(--success)' }"
-                  title="An enabled backup job snapshots this volume to object storage"
-                >
-                  backed up
-                </span>
-                <span
-                  v-if="certified.has(v.name)"
-                  class="rounded-md px-1.5 py-0.5 text-xs font-medium"
-                  :style="{ background: 'var(--surface-sunken)', color: 'var(--text-muted)' }"
-                  title="A certificate delivery keeps this volume's certificates and trust bundle current"
-                >
-                  certificates
-                </span>
-              </div>
-              <div class="subtle mt-0.5 font-mono text-xs">{{ v.driver }}</div>
-            </td>
+            sourced
+          </span>
+          <span
+            v-if="backedUp.has(v.name)"
+            class="rounded-md px-1.5 py-0.5 text-xs font-medium"
+            :style="{ background: 'var(--success-soft)', color: 'var(--success)' }"
+            title="An enabled backup job snapshots this volume to object storage"
+          >
+            backed up
+          </span>
+          <span
+            v-if="certified.has(v.name)"
+            class="rounded-md px-1.5 py-0.5 text-xs font-medium"
+            :style="{ background: 'var(--surface-sunken)', color: 'var(--text-muted)' }"
+            title="A certificate delivery keeps this volume's certificates and trust bundle current"
+          >
+            certificates
+          </span>
+        </div>
+        <div class="subtle mt-0.5 font-mono text-xs font-normal">
+          {{ v.driver }}<span v-if="v.size >= 0" class="md:hidden"> · {{ bytes(v.size) }}</span>
+        </div>
+      </template>
 
-            <td class="py-3 pr-4">
-              <span v-if="v.used_by?.length" class="muted text-xs">
-                {{ v.used_by.join(', ') }}
-              </span>
-              <!-- Unused is amber, not red: an orphaned volume is very often the last copy of
-                   something, and the point of flagging it is "look at this", not "delete it". Only
-                   truly orphaned volumes get it — one Daffa keeps (sourced/backed up/system) is not
-                   orphaned even though nothing mounts it right now. -->
-              <span
-                v-else-if="isUnused(v)"
-                class="rounded-md px-1.5 py-0.5 text-xs font-medium"
-                :style="{ background: 'var(--warn-soft)', color: 'var(--warn)' }"
-              >
-                unused
-              </span>
-              <span
-                v-else
-                class="subtle text-xs"
-                title="Nothing mounts this right now, but Daffa keeps it — a volume source, a backup job, or a deploy-time hook uses it."
-              >
-                not mounted
-              </span>
-            </td>
+      <template #cell-used="{ row: v }">
+        <span v-if="v.used_by?.length" class="muted text-xs">{{ v.used_by.join(', ') }}</span>
+        <!-- Unused is amber, not red: an orphaned volume is very often the last copy of
+             something, and the point of flagging it is "look at this", not "delete it". Only
+             truly orphaned volumes get it — one Daffa keeps (sourced/backed up/system) is not
+             orphaned even though nothing mounts it right now. -->
+        <span
+          v-else-if="isUnused(v)"
+          class="rounded-md px-1.5 py-0.5 text-xs font-medium"
+          :style="{ background: 'var(--warn-soft)', color: 'var(--warn)' }"
+        >
+          unused
+        </span>
+        <span
+          v-else
+          class="subtle text-xs"
+          title="Nothing mounts this right now, but Daffa keeps it — a volume source, a backup job, or a deploy-time hook uses it."
+        >
+          not mounted
+        </span>
+      </template>
 
-            <td class="muted hidden py-3 pr-4 text-right font-mono text-xs md:table-cell">
-              {{ v.size >= 0 ? bytes(v.size) : '—' }}
-            </td>
+      <template #cell-size="{ row: v }">
+        <template v-if="v.size >= 0">{{ bytes(v.size) }}</template>
+        <span v-else class="subtle">—</span>
+      </template>
 
-            <td class="py-3 pr-4 text-right">
-              <BaseButton
-                v-if="session.can(Cap.VolumesEdit)"
-                intent="danger"
-                size="xs"
-                :loading="remove.isPending.value && remove.variables.value === v.name"
-                :disabled="remove.isPending.value"
-                @click="onRemove(v)"
-              >
-                Remove
-              </BaseButton>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+      <template #cell-actions="{ row: v }">
+        <BaseButton
+          v-if="session.can(Cap.VolumesEdit)"
+          intent="danger"
+          size="xs"
+          :loading="remove.isPending.value && remove.variables.value === v.name"
+          :disabled="remove.isPending.value"
+          @click="onRemove(v)"
+        >
+          Remove
+        </BaseButton>
+      </template>
+    </DataTable>
   </div>
 </template>

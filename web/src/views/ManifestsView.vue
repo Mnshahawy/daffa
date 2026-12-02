@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, useTemplateRef } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
 import {
   daffa,
@@ -9,9 +9,15 @@ import {
 } from '@/lib/api'
 import { ago, absolute } from '@/lib/format'
 import { type Status } from '@/lib/status'
-import { EmptyState } from '@mnshahawy/daffa-console-ui'
-import { PageHeader } from '@mnshahawy/daffa-console-ui'
-import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import {
+  DataTable,
+  EmptyState,
+  PageHeader,
+  StatusPill,
+  defineColumns,
+  query,
+  useQueryState,
+} from '@mnshahawy/daffa-console-ui'
 
 // The manifest apply history. Manifests are a CLI-first feature — `daffa plan` and
 // `daffa apply` do the work — so this page is the paper trail: which document was
@@ -24,7 +30,9 @@ const { data: applies, isLoading } = useQuery({
   queryFn: daffa.listManifestApplies,
 })
 
-const selectedId = ref('')
+// The open report is in the URL, so "look at this apply" is a link rather than directions.
+const qs = useQueryState({ apply: query.string() })
+const selectedId = qs.apply
 
 const { data: detail } = useQuery({
   queryKey: ['manifest-apply', selectedId],
@@ -99,8 +107,35 @@ const summaryChips = computed<Status[]>(() => {
   return chips.filter(([n]) => n > 0).map(([n, tone, label]) => ({ tone, label: `${n} ${label}` }))
 })
 
-function select(id: string) {
+const columns = defineColumns([
+  { key: 'mode', label: 'Mode', width: '6rem' },
+  { key: 'name', label: 'Manifest', width: 'stretch', primary: true },
+  { key: 'doc', label: 'Document', width: '8rem', hideBelow: 'md', mono: true },
+  { key: 'who', label: 'Who', width: '9rem', hideBelow: 'sm' },
+  { key: 'when', label: 'When', align: 'end', width: '7rem' },
+])
+
+const resourceColumns = defineColumns([
+  { key: 'kind', label: 'Kind', width: '8rem', mono: true },
+  { key: 'name', label: 'Name', width: '14rem', primary: true },
+  { key: 'cluster', label: 'Cluster', width: '8rem', hideBelow: 'sm' },
+  { key: 'verdict', label: 'Verdict', width: '7rem' },
+  // The detail is the operator-facing sentence — on blocked and drifted rows it is the
+  // entire point, so it must not hide behind a hover.
+  { key: 'detail', label: 'Detail', width: 'stretch', hideBelow: 'md' },
+])
+
+// The report opens BELOW the whole list. With more than a screenful of applies, clicking one
+// near the top changed nothing you could see — the report rendered off-screen — so it reads as
+// a dead click. Bring it into view once it has loaded.
+const reportEl = useTemplateRef<HTMLElement>('reportEl')
+async function select(id: string) {
   selectedId.value = selectedId.value === id ? '' : id
+  if (!selectedId.value) return
+  // Wait for the detail query to land (or the cached one to render) before scrolling.
+  for (let i = 0; i < 20 && detail.value?.id !== id; i++) await new Promise((r) => setTimeout(r, 50))
+  await nextTick()
+  reportEl.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
 }
 </script>
 
@@ -112,7 +147,7 @@ function select(id: string) {
       description="Declared infrastructure, applied and diffed — every plan and apply, with what each one decided."
     />
 
-    <p v-if="isLoading" class="muted text-sm">Loading…</p>
+    <DataTable v-if="isLoading" :columns="columns" :rows="[]" :row-key="() => ''" loading />
 
     <EmptyState
       v-else-if="!applies?.length"
@@ -122,49 +157,28 @@ function select(id: string) {
     />
 
     <template v-else>
-      <div class="surface overflow-x-auto rounded-[var(--radius-card)]">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">Mode</th>
-              <th class="eyebrow py-2 pr-4 text-left font-medium">Manifest</th>
-              <th class="eyebrow hidden py-2 pr-4 text-left font-medium md:table-cell">Document</th>
-              <th class="eyebrow hidden py-2 pr-4 text-left font-medium sm:table-cell">Who</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">When</th>
-            </tr>
-          </thead>
+      <!-- The whole row toggles the report below — an apply's interesting half is its verdicts,
+           not this line. A real row button now: it used to be a click handler on a bare <tr>,
+           which a keyboard could not reach at all. -->
+      <DataTable
+        :columns="columns"
+        :rows="applies"
+        :row-key="(a) => a.id"
+        :row-class="(a) => (a.id === selectedId ? 'bg-[var(--surface-sunken)]' : undefined)"
+        @row="(a) => select(a.id)"
+      >
+        <template #cell-mode="{ row: a }"><StatusPill :status="modeStatus(a)" /></template>
+        <template #cell-name="{ row: a }">{{ a.name || '—' }}</template>
+        <template #cell-doc="{ row: a }">
+          <span class="subtle text-xs" :title="a.doc_hash">{{ shortHash(a.doc_hash) }}</span>
+        </template>
+        <template #cell-who="{ row: a }"><span class="muted text-xs">{{ a.applied_by }}</span></template>
+        <template #cell-when="{ row: a }">
+          <time class="subtle text-xs" :title="absolute(a.applied_at)">{{ ago(a.applied_at) }}</time>
+        </template>
+      </DataTable>
 
-          <tbody>
-            <!-- The whole row toggles the report below — an apply's interesting half is
-                 its verdicts, not this line. -->
-            <tr
-              v-for="a in applies"
-              :key="a.id"
-              class="cursor-pointer border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
-              :style="
-                a.id === selectedId
-                  ? { borderColor: 'var(--border)', background: 'var(--surface-sunken)' }
-                  : { borderColor: 'var(--border)' }
-              "
-              @click="select(a.id)"
-            >
-              <td class="px-4 py-3"><StatusPill :status="modeStatus(a)" /></td>
-              <td class="py-3 pr-4 font-medium">{{ a.name || '—' }}</td>
-              <td class="subtle hidden py-3 pr-4 font-mono text-xs md:table-cell" :title="a.doc_hash">
-                {{ shortHash(a.doc_hash) }}
-              </td>
-              <td class="muted hidden py-3 pr-4 text-xs sm:table-cell">{{ a.applied_by }}</td>
-              <td class="py-3 pr-4 text-right">
-                <time class="subtle text-xs whitespace-nowrap" :title="absolute(a.applied_at)">
-                  {{ ago(a.applied_at) }}
-                </time>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div v-if="selectedId && detail" class="surface mt-4 rounded-[var(--radius-card)] p-4">
+      <div v-if="selectedId && detail" ref="reportEl" class="surface mt-4 scroll-mt-4 rounded-[var(--radius-card)] p-4">
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
           <StatusPill :status="modeStatus(detail)" />
           <span class="font-medium">{{ detail.name || 'unnamed manifest' }}</span>
@@ -176,35 +190,21 @@ function select(id: string) {
           <StatusPill v-for="(c, i) in summaryChips" :key="i" :status="c" />
         </div>
 
-        <div v-if="report?.resources?.length" class="mt-4 overflow-x-auto">
-          <table class="w-full text-sm">
-            <thead>
-              <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-                <th class="eyebrow py-2 pr-4 text-left font-medium">Kind</th>
-                <th class="eyebrow py-2 pr-4 text-left font-medium">Name</th>
-                <th class="eyebrow hidden py-2 pr-4 text-left font-medium sm:table-cell">Cluster</th>
-                <th class="eyebrow py-2 pr-4 text-left font-medium">Verdict</th>
-                <th class="eyebrow hidden py-2 pr-4 text-left font-medium md:table-cell">Detail</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="(res, i) in report.resources"
-                :key="i"
-                class="border-b last:border-0"
-                :style="{ borderColor: 'var(--border)' }"
-              >
-                <td class="subtle whitespace-nowrap py-2 pr-4 font-mono text-xs">{{ res.kind }}</td>
-                <td class="py-2 pr-4 font-medium">{{ res.name }}</td>
-                <td class="muted hidden py-2 pr-4 text-xs sm:table-cell">{{ res.cluster || '—' }}</td>
-                <td class="py-2 pr-4"><StatusPill :status="verdictStatus(res.verdict)" /></td>
-                <!-- The detail is the operator-facing sentence — on blocked and drifted
-                     rows it is the entire point, so it must not hide behind a hover. -->
-                <td class="muted hidden py-2 pr-4 text-xs md:table-cell">{{ res.detail || '' }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          v-if="report?.resources?.length"
+          class="mt-4"
+          :columns="resourceColumns"
+          :rows="report.resources"
+          :row-key="(r) => `${r.kind}/${r.cluster ?? ''}/${r.name}`"
+          compact
+          plain
+        >
+          <template #cell-cluster="{ row: r }"><span class="muted text-xs">{{ r.cluster || '—' }}</span></template>
+          <template #cell-verdict="{ row: r }"><StatusPill :status="verdictStatus(r.verdict)" /></template>
+          <template #cell-detail="{ row: r }">
+            <span class="muted whitespace-normal text-xs">{{ r.detail || '' }}</span>
+          </template>
+        </DataTable>
 
         <!-- Unfilled slots are the "what do I still have to do" list: the apply is done,
              and these secrets still need values before their stacks can boot. -->

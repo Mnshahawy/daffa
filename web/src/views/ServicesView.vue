@@ -1,16 +1,25 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
 import { daffa, type Service } from '@/lib/api'
 import { useSession } from '@/stores/session'
 import { serviceStatus } from '@/lib/status'
-import { PageHeader } from '@mnshahawy/daffa-console-ui'
-import { SearchInput } from '@mnshahawy/daffa-console-ui'
-import { EmptyState } from '@mnshahawy/daffa-console-ui'
-import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import {
+  BaseButton,
+  DataTable,
+  EmptyState,
+  FilterBar,
+  PageHeader,
+  SearchInput,
+  StatusPill,
+  defineColumns,
+  query,
+  useQueryState,
+} from '@mnshahawy/daffa-console-ui'
 
 const session = useSession()
-const filter = ref('')
+const qs = useQueryState({ q: query.string() })
+const filter = qs.q
 
 const { data: services, isLoading } = useQuery({
   queryKey: ['services', () => session.envId],
@@ -29,6 +38,16 @@ const shown = computed(() => {
       (s.stack ?? '').toLowerCase().includes(q),
   )
 })
+
+// Each row is a real link now. It used to be a click handler on a <tr>, which a keyboard could
+// not reach and a middle-click could not open in a new tab.
+const columns = defineColumns([
+  { key: 'name', label: 'Service', width: 'stretch', primary: true },
+  { key: 'state', label: 'State', width: '12rem' },
+  { key: 'replicas', label: 'Replicas', align: 'end', width: '7rem' },
+  { key: 'ports', label: 'Ports', width: '12rem', hideBelow: 'md', mono: true },
+])
+const serviceTo = (s: Service) => ({ name: 'service', params: { id: s.id } })
 
 /** Replicas, in the unit the service actually has. A global service has no replica count. */
 function replicas(s: Service): string {
@@ -53,18 +72,15 @@ function rolledBack(s: Service): boolean {
       title="Services"
       :count="services ? (filter ? `${shown.length} of ${services.length}` : services.length) : undefined"
       description="What the Swarm is running. A service is a desired state; its tasks are the attempts to reach it."
-    >
-      <template #actions>
-        <SearchInput
-          v-if="services?.length"
-          v-model="filter"
-          placeholder="Name, image, or stack…"
-          class="w-full sm:w-64"
-        />
-      </template>
-    </PageHeader>
+    />
 
-    <p v-if="isLoading" class="muted text-sm">Loading…</p>
+    <FilterBar v-if="services?.length" :active="!!filter" @clear="qs.$reset()">
+      <template #search>
+        <SearchInput v-model="filter" placeholder="Name, image, or stack…" />
+      </template>
+    </FilterBar>
+
+    <DataTable v-if="isLoading" :columns="columns" :rows="[]" :row-key="() => ''" loading />
 
     <EmptyState
       v-else-if="!services?.length"
@@ -73,62 +89,43 @@ function rolledBack(s: Service): boolean {
       body="A service is what a Swarm runs: a desired number of copies of one image, placed on whatever nodes can take them. Deploy a stack to create some."
     />
 
-    <p v-else-if="!shown.length" class="muted text-sm">No services match “{{ filter }}”.</p>
+    <EmptyState
+      v-else-if="!shown.length"
+      icon="search"
+      title="No services match"
+      :body="`Nothing here has “${filter}” in its name, image, or stack.`"
+    >
+      <template #action>
+        <BaseButton size="sm" @click="qs.$reset()">Clear the search</BaseButton>
+      </template>
+    </EmptyState>
 
-    <div v-else class="surface overflow-x-auto rounded-[var(--radius-card)]">
-      <table class="w-full text-sm">
-        <thead>
-          <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-            <th class="eyebrow px-4 py-2 text-left font-medium">Service</th>
-            <th class="eyebrow py-2 pr-4 text-left font-medium">State</th>
-            <th class="eyebrow py-2 pr-4 text-right font-medium">Replicas</th>
-            <th class="eyebrow hidden py-2 pr-4 text-left font-medium md:table-cell">Ports</th>
-          </tr>
-        </thead>
+    <DataTable v-else :columns="columns" :rows="shown" :row-key="(s) => s.id" :row-to="serviceTo">
+      <template #cell-name="{ row: s }">
+        {{ s.name }}
+        <div class="subtle mt-0.5 break-all font-mono text-xs font-normal">
+          {{ s.tag }}
+          <span v-if="s.stack"> · {{ s.stack }}</span>
+          <span v-if="s.mode === 'global'"> · global</span>
+        </div>
+      </template>
 
-        <tbody>
-          <RouterLink
-            v-for="s in shown"
-            :key="s.id"
-            v-slot="{ navigate }"
-            :to="{ name: 'service', params: { id: s.id } }"
-            custom
-          >
-            <tr
-              class="cursor-pointer border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
-              :style="{ borderColor: 'var(--border)' }"
-              @click="navigate"
-            >
-              <td class="py-3 pl-4 pr-4">
-                <div class="font-medium">{{ s.name }}</div>
-                <div class="subtle mt-0.5 break-all font-mono text-xs">
-                  {{ s.tag }}
-                  <span v-if="s.stack"> · {{ s.stack }}</span>
-                  <span v-if="s.mode === 'global'"> · global</span>
-                </div>
-              </td>
+      <template #cell-state="{ row: s }">
+        <StatusPill :status="serviceStatus(s)" />
+        <!-- The deploy that succeeded and then undid itself. -->
+        <div v-if="rolledBack(s)" class="mt-1 text-xs" :style="{ color: 'var(--warn)' }">
+          Last update rolled back
+        </div>
+      </template>
 
-              <td class="py-3 pr-4">
-                <StatusPill :status="serviceStatus(s)" />
-                <!-- The deploy that succeeded and then undid itself. -->
-                <div v-if="rolledBack(s)" class="mt-1 text-xs" :style="{ color: 'var(--warn)' }">
-                  Last update rolled back
-                </div>
-              </td>
+      <template #cell-replicas="{ row: s }">
+        {{ replicas(s) }}<span class="subtle">{{ s.mode === 'global' ? ' nodes' : '' }}</span>
+      </template>
 
-              <td class="muted py-3 pr-4 text-right font-mono text-xs">
-                {{ replicas(s) }}
-                <span class="subtle">{{ s.mode === 'global' ? ' nodes' : '' }}</span>
-              </td>
-
-              <td class="muted hidden py-3 pr-4 font-mono text-xs md:table-cell">
-                <span v-if="s.ports?.length">{{ s.ports.join(', ') }}</span>
-                <span v-else class="subtle">—</span>
-              </td>
-            </tr>
-          </RouterLink>
-        </tbody>
-      </table>
-    </div>
+      <template #cell-ports="{ row: s }">
+        <span v-if="s.ports?.length" class="muted text-xs">{{ s.ports.join(', ') }}</span>
+        <span v-else class="subtle">—</span>
+      </template>
+    </DataTable>
   </div>
 </template>
