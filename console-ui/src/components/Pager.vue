@@ -12,7 +12,8 @@ import Select from './Select.vue'
  * the person can honestly be told is which rows they are looking at and, when the server
  * offers one, roughly how many there are: "51–100 of ~1,240". The tilde stays unless the
  * caller says the total is exact — an estimate presented as a count is how somebody ends up
- * telling a customer the wrong number.
+ * telling a customer the wrong number. On the last page there is nothing left to estimate:
+ * the total is where the page ends, and it is shown without the tilde.
  *
  * Pairs with `usePagedList`: its `hasPrev`, `hasNext`, `loading`, `rangeStart`, `count` and
  * `total` map straight onto these props. The page size is a `v-model` the caller feeds into
@@ -48,6 +49,8 @@ const summary = computed(() => {
   if (props.count === 0) return props.rangeStart > 1 ? 'No more rows' : 'No rows'
   const end = props.rangeStart + props.count - 1
   const range = `${fmt.format(props.rangeStart)}–${fmt.format(end)}`
+  // On the last page the total is no longer an estimate: it is where this page ends.
+  if (!props.hasNext) return `${range} of ${fmt.format(end)}`
   const t = props.totalEstimate
   if (t === undefined || t === null) return range
   // An estimate smaller than what is already on screen is stale; showing "51–100 of ~60" would

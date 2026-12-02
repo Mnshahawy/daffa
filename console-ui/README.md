@@ -35,7 +35,7 @@ the copies drifting.
 - **Lists** — `DataTable` (declared columns, `#cell-<key>` slots, server-side sort,
   dim-while-reloading, row links via `rowTo`, optional `v-model:selected`, `#empty` /
   `#error` / `#footer`), `Pager` (cursor Prev/Next, page size, "51–100 of ~1,240"),
-  `FilterBar` (search · filters · clear · actions in one row) and `QuickFilters`
+  `FilterBar` (search · filters · clear · actions in one row), `FilterField` (inline label for a filter control) and `QuickFilters`
   (segmented, `aria-pressed`, optional counts).
 - **Detail pages** — `DetailHeader` (PageHeader + status pills beside the title + a
   key-facts row + actions), `KeyValueList` (`<dl>` grid: mono, copy, links, a dash for

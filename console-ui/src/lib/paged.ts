@@ -113,6 +113,24 @@ export function usePagedList<P, T>(opts: PagedListOptions<P, T>) {
     return load()
   }
 
+  /**
+   * Forget everything and load nothing: for when the thing the list belongs to changed (another
+   * environment, another tenant) and showing the old rows, even dimmed, would be showing the
+   * wrong thing. The next `reload()` — or the next params change — loads again.
+   */
+  function clear() {
+    seq++
+    controller?.abort()
+    loading.value = false
+    items.value = []
+    error.value = null
+    total.value = undefined
+    loaded.value = false
+    tokens.value = [undefined]
+    starts.value = [0]
+    nextToken.value = undefined
+  }
+
   /** Back to page 0 and load it. */
   function reload() {
     tokens.value = [undefined]
@@ -151,5 +169,6 @@ export function usePagedList<P, T>(opts: PagedListOptions<P, T>) {
     prev,
     refresh,
     reload,
+    clear,
   }
 }

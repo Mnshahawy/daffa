@@ -3,6 +3,7 @@ import { computed, getCurrentInstance } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { RouteLocationRaw } from 'vue-router'
 import AppIcon from './AppIcon.vue'
+import BaseButton from './BaseButton.vue'
 
 /**
  * The one list table. Every list view used to hand-roll this exact markup — card, eyebrow
@@ -11,8 +12,9 @@ import AppIcon from './AppIcon.vue'
  *
  * Cells render the row's field by default; a `#cell-<key>` slot overrides one column
  * (formatting, pills, mono). `#empty` is the view's EmptyState, shown when nothing is loading
- * and there are no rows. `#error` replaces the rows when the load failed. `#footer` sits inside
- * the card under the rows — the Pager's home.
+ * and there are no rows; the footer stays under it. `#error` replaces the rows when the load
+ * failed (bind `@retry` and the default one offers Retry). `#footer` sits inside the card under
+ * the rows — the Pager's home.
  *
  * Choices that each fix something a hand-rolled table got wrong:
  *
@@ -49,8 +51,12 @@ export interface Column {
    * column a reader scans by), or `auto`/absent (sized to content).
    */
   width?: number | string | 'stretch' | 'auto'
-  /** The header becomes a button that emits `sort` with this column's key. */
-  sortable?: boolean
+  /**
+   * The header becomes a button that emits `sort` with this column's key. `true` toggles
+   * asc/desc; `'asc'` or `'desc'` is a column the server sorts only one way (A→Z, largest
+   * first), so the arrow never promises a reversal the server will not do.
+   */
+  sortable?: boolean | 'asc' | 'desc'
   /** One line with an ellipsis; the full text is the cell's tooltip. */
   truncate?: boolean
   /** With `rowTo`: this column carries the row's link. Default: the first column. */
@@ -88,6 +94,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   row: [row: T]
+  /** Offered on the default error when bound: try the load again. */
+  retry: []
   sort: [sort: SortState]
   'update:sort': [sort: SortState]
 }>()
@@ -99,6 +107,7 @@ const selected = defineModel<Set<Key>>('selected')
 // must not pretend its rows are buttons.
 const vnodeProps = computed(() => getCurrentInstance()?.vnode.props ?? {})
 const clickable = computed(() => !!vnodeProps.value.onRow)
+const retryable = computed(() => !!vnodeProps.value.onRetry)
 const selectable = computed(
   () => selected.value !== undefined || 'selected' in vnodeProps.value || 'onUpdate:selected' in vnodeProps.value,
 )
@@ -149,7 +158,10 @@ function ariaSort(c: Column): 'ascending' | 'descending' | 'none' | undefined {
 }
 
 function toggleSort(c: Column) {
-  const dir: SortState['dir'] = props.sort?.key === c.key && props.sort.dir === 'asc' ? 'desc' : 'asc'
+  const fixed = c.sortable === 'asc' || c.sortable === 'desc' ? c.sortable : undefined
+  if (fixed && props.sort?.key === c.key) return
+  const dir: SortState['dir'] =
+    fixed ?? (props.sort?.key === c.key && props.sort.dir === 'asc' ? 'desc' : 'asc')
   const next = { key: c.key, dir }
   emit('sort', next)
   emit('update:sort', next)
@@ -210,7 +222,13 @@ function errorText(e: unknown): string {
 </script>
 
 <template>
-  <slot v-if="showEmpty && $slots.empty" name="empty" />
+  <!-- An empty page keeps its footer: on a later page the Pager's Prev is the way back. -->
+  <div v-if="showEmpty && $slots.empty">
+    <slot name="empty" />
+    <div v-if="$slots.footer" class="mt-2 px-4">
+      <slot name="footer" />
+    </div>
+  </div>
 
   <div v-else class="card overflow-hidden">
     <div class="overflow-x-auto">
@@ -263,7 +281,10 @@ function errorText(e: unknown): string {
           <tr>
             <td :colspan="colspan" class="px-4 py-6">
               <slot name="error" :error="error">
-                <p class="text-sm" role="alert" :style="{ color: 'var(--danger)' }">{{ errorText(error) }}</p>
+                <div class="flex flex-wrap items-center gap-3">
+                  <p class="text-sm" role="alert" :style="{ color: 'var(--danger)' }">{{ errorText(error) }}</p>
+                  <BaseButton v-if="retryable" size="xs" :loading="loading" @click="emit('retry')">Retry</BaseButton>
+                </div>
               </slot>
             </td>
           </tr>

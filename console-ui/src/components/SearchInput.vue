@@ -20,12 +20,13 @@ defineProps<{ placeholder?: string }>()
       v-model="model"
       type="search"
       :placeholder="placeholder ?? 'Filter…'"
-      class="field py-1.5 pl-8 pr-8"
+      class="field py-1.5 pl-8 pr-8 [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
       data-cursor="text"
     />
 
     <!-- A visible way out. Some browsers draw their own clear affordance on type=search and
-         some do not, so provide one rather than depend on it. -->
+         some do not, so provide one rather than depend on it — and hide the native one above,
+         or WebKit/Blink draw two. -->
     <button
       v-if="model"
       class="subtle absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 transition hover:text-[var(--text)]"

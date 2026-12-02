@@ -57,15 +57,19 @@ export const query = {
     }
   },
 
-  /** A string limited to known values. Anything else in the URL (stale link, typo) reads as the default. */
-  oneOf<const V extends string>(values: readonly V[], def: V): QueryField<V> {
+  /**
+   * One of known values — strings or numbers. Anything else in the URL (a stale link, a typo,
+   * `?size=9999` aimed at the server) reads as the default. Prefer it to `number` for a page
+   * size: an unconstrained one goes straight to the server, and a select cannot show it.
+   */
+  oneOf<const V extends string | number>(values: readonly V[], def: V): QueryField<V> {
     return {
       default: def,
       parse: (raw) => {
         const v = first(raw)
-        return v !== undefined && (values as readonly string[]).includes(v) ? (v as V) : def
+        return values.find((x) => String(x) === v) ?? def
       },
-      serialize: (v) => (v === def ? undefined : v),
+      serialize: (v) => (v === def ? undefined : String(v)),
     }
   },
 
