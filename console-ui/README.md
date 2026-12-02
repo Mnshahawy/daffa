@@ -26,6 +26,9 @@ the copies drifting.
   `StatusPill`, `EmptyState`, `AppIcon` (+
   `iconPaths`), `CopyButton`, `Spinner`, `RailItem`, `ThemeToggle`, and the singleton
   hosts `ToastHost` / `ConfirmHost`.
+- **`Switch`** — on/off for settings and filters that apply immediately (`role="switch"`,
+  label and description, `sm`/`md`). Checkboxes stay for picking items and for form fields
+  that wait for a submit.
 - **`Select`** — themed listbox with the native `<option>`/`<optgroup>` API, or an `options`
   prop for descriptions, groups, disabled-with-reason, hidden search keywords and per-label
   `dir`. The list is as wide as its widest option (at least the trigger, at most the
