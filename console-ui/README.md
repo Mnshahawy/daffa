@@ -46,6 +46,8 @@ the copies drifting.
   empty, `#value-<key>` overrides), `Tabs` (lazy panels as `#<key>` slots kept alive once
   opened, counts with a tone, optional `syncQuery: 'tab'`). `PageHeader` gained a `#meta`
   slot beside the title and a default slot under the description.
+- **Object state** — `useResource` (one object or a small unpaged read: loading, error,
+  `notFound` kept apart from failure, `refresh`, `enabled`).
 - **List state** — `usePagedList` (cursor token stack, stale-request cancellation, resets on
   param change; knows nothing about your API) and `useQueryState` (typed refs two-way bound to
   `route.query`; defaults stay out of the URL; same-tick writes merge into one

@@ -45,6 +45,11 @@ export interface PagedListOptions<P, T> {
   fetch: (params: P, token: string | undefined, signal: AbortSignal) => Promise<Page<T>>
   /** Load straight away. Default true; false waits for the first `refresh()` or `reload()`. */
   immediate?: boolean
+  /**
+   * While this returns false nothing is fetched and the list is empty — for a list that cannot
+   * be asked for until something is chosen (a parent, a scope). Turning true loads page 0.
+   */
+  enabled?: MaybeRefOrGetter<boolean>
 }
 
 export function usePagedList<P, T>(opts: PagedListOptions<P, T>) {
@@ -70,7 +75,13 @@ export function usePagedList<P, T>(opts: PagedListOptions<P, T>) {
   let controller: AbortController | undefined
   let seq = 0
 
+  const isEnabled = () => (opts.enabled === undefined ? true : !!toValue(opts.enabled))
+
   async function load() {
+    if (!isEnabled()) {
+      clear()
+      return
+    }
     controller?.abort()
     const ac = new AbortController()
     controller = ac
@@ -142,7 +153,7 @@ export function usePagedList<P, T>(opts: PagedListOptions<P, T>) {
   // Compare by value, not identity: a computed that rebuilds an equal params object on every
   // unrelated change would otherwise throw the person back to page 1 for nothing.
   watch(
-    () => JSON.stringify(toValue(opts.params)),
+    () => `${isEnabled()}|${JSON.stringify(toValue(opts.params))}`,
     () => void reload(),
     { immediate: opts.immediate ?? true },
   )

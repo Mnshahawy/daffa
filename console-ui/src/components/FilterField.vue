@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useId } from 'vue'
+
 /**
  * A labelled control in a FilterBar: a small quiet label inline before the control.
  *
@@ -7,15 +9,23 @@
  * people nothing. A form-style label stacked above every control doubles the bar's height.
  * So: inline, the size of an eyebrow, sitting where the eye reads first.
  *
- * It is a `<label>` wrapping the control, so the control's accessible name is the label and
- * clicking the label focuses (or opens) it — no id plumbing for the caller. For a control
- * that must stay unlabelled visually, give the control an `aria-label` and skip this.
+ * One control: it is a `<label>` wrapping it, so the control's accessible name is the label
+ * and clicking the label focuses (or opens) it — no id plumbing for the caller.
+ *
+ * Several controls that are one filter (since … until, min … max): pass `group`. A `<label>`
+ * can only name one control, so this becomes a `role="group"` named by the label, and each
+ * control inside still needs its own name (`ariaLabel="Since"`).
  */
-defineProps<{ label: string }>()
+defineProps<{ label: string; group?: boolean }>()
+const id = useId()
 </script>
 
 <template>
-  <label class="inline-flex items-center gap-1.5">
+  <div v-if="group" class="inline-flex items-center gap-1.5" role="group" :aria-labelledby="id">
+    <span :id="id" class="subtle shrink-0 text-xs">{{ label }}</span>
+    <slot />
+  </div>
+  <label v-else class="inline-flex items-center gap-1.5">
     <span class="subtle shrink-0 text-xs">{{ label }}</span>
     <slot />
   </label>

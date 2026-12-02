@@ -536,8 +536,10 @@ onBeforeUnmount(() => {
           {{ singleLabel || placeholder || '\u00a0' }}
         </span>
         <template v-if="fit">
+          <!-- A lookup's options are whatever the last query returned; sizing to them would
+               make the trigger change width on every search. It sizes to what it shows. -->
           <span
-            v-for="(o, i) in options"
+            v-for="(o, i) in load ? [] : options"
             :key="i"
             class="invisible col-start-1 row-start-1 h-0 overflow-hidden whitespace-nowrap"
             aria-hidden="true"

@@ -20,6 +20,8 @@ defineProps<{
   active?: boolean
   /** Accessible name for the filter group. */
   label?: string
+  /** Width of the #search cell. Default `w-full sm:w-64`. */
+  searchClass?: string
 }>()
 
 const emit = defineEmits<{ clear: [] }>()
@@ -27,7 +29,7 @@ const emit = defineEmits<{ clear: [] }>()
 
 <template>
   <div class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2" role="search" :aria-label="label ?? 'Filters'">
-    <div v-if="$slots.search" class="w-full sm:w-64">
+    <div v-if="$slots.search" :class="searchClass ?? 'w-full sm:w-64'">
       <slot name="search" />
     </div>
 

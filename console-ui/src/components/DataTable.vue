@@ -106,8 +106,17 @@ const props = withDefaults(
     skeletonRows?: number
     /** With selection: draw the built-in Select/Done toggle. Off when the caller has its own. */
     selectToggle?: boolean
+    /**
+     * A row that does not open or emit: shown, not clickable (a built-in record that has no page
+     * of its own). Applies to both `rowTo` and `@row`.
+     */
+    rowClickable?: (row: T) => boolean
+    /** Tighter rows, for a table nested in a panel or showing many short rows. */
+    compact?: boolean
+    /** No card around it, for a table inside a card that already draws one. */
+    plain?: boolean
   }>(),
-  { loading: false, error: undefined, skeletonRows: 5, selectToggle: true },
+  { loading: false, error: undefined, skeletonRows: 5, selectToggle: true, compact: false, plain: false },
 )
 
 const emit = defineEmits<{
@@ -118,7 +127,7 @@ const emit = defineEmits<{
   'update:sort': [sort: SortState]
 }>()
 
-/** Selection is on when the caller binds `v-model:selected`. */
+/** Selection is on while this is a Set (`v-model:selected`); `undefined` turns it off. */
 const selected = defineModel<Set<Key>>('selected')
 /** Whether the checkbox column is showing. Local state unless the caller binds it. */
 const selecting = defineModel<boolean>('selecting', { default: false })
@@ -128,9 +137,13 @@ const selecting = defineModel<boolean>('selecting', { default: false })
 const vnodeProps = computed(() => getCurrentInstance()?.vnode.props ?? {})
 const clickable = computed(() => !!vnodeProps.value.onRow)
 const retryable = computed(() => !!vnodeProps.value.onRetry)
-const selectable = computed(
-  () => selected.value !== undefined || 'selected' in vnodeProps.value || 'onUpdate:selected' in vnodeProps.value,
-)
+// Selection is on while `selected` holds a Set; binding `undefined` turns it off, so a caller
+// can gate it (on a capability) without a second template branch.
+const selectable = computed(() => selected.value !== undefined)
+
+const live = (row: T) => props.rowClickable?.(row) ?? true
+const linkOf = (row: T) => (live(row) ? props.rowTo?.(row) : undefined)
+const pad = computed(() => (props.compact ? 'px-3 py-1.5' : 'px-4 py-2.5'))
 
 const linkKey = computed(() => (props.columns.find((c) => c.link) ?? props.columns[0])?.key)
 const hasStretch = computed(() => props.columns.some((c) => c.width === 'stretch'))
@@ -176,7 +189,7 @@ function widthStyle(c: Column): Record<string, string> | undefined {
 
 function cellClasses(c: Column): unknown[] {
   return [
-    'px-4 py-2.5',
+    pad.value,
     alignClass(c),
     isPrimary(c) && 'font-medium',
     c.mono && 'font-mono text-[0.8125rem]',
@@ -257,12 +270,12 @@ function fromControl(e: Event): boolean {
 }
 
 function onRowClick(e: MouseEvent, row: T) {
-  if (!clickable.value || fromControl(e)) return
+  if (!clickable.value || !live(row) || fromControl(e)) return
   emit('row', row)
 }
 
 function onRowKey(e: KeyboardEvent, row: T) {
-  if (!clickable.value || e.target !== e.currentTarget) return
+  if (!clickable.value || !live(row) || e.target !== e.currentTarget) return
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault()
     emit('row', row)
@@ -276,6 +289,17 @@ function errorText(e: unknown): string {
 }
 </script>
 
+<script lang="ts">
+/**
+ * Identity, for typing: `defineColumns([{ key: 'size', label: 'Size', align: 'end' }])` keeps
+ * `'end'` a literal inside a `computed`, where a bare array literal would widen it to `string`
+ * and need `as const` on every field.
+ */
+export function defineColumns(cols: import('./DataTable.vue').Column[]) {
+  return cols
+}
+</script>
+
 <template>
   <!-- An empty page keeps its footer: on a later page the Pager's Prev is the way back. -->
   <div v-if="showEmpty && $slots.empty">
@@ -285,7 +309,7 @@ function errorText(e: unknown): string {
     </div>
   </div>
 
-  <div v-else class="card overflow-hidden">
+  <div v-else class="overflow-hidden" :class="!plain && 'card'">
     <div class="overflow-x-auto">
       <table class="w-full text-sm" :aria-busy="loading || undefined">
         <thead>
@@ -305,8 +329,8 @@ function errorText(e: unknown): string {
               v-for="c in columns"
               :key="c.key"
               scope="col"
-              class="eyebrow whitespace-nowrap px-4 py-2.5 align-bottom font-medium"
-              :class="[alignClass(c), c.headClass]"
+              class="eyebrow whitespace-nowrap align-bottom font-medium"
+              :class="[pad, alignClass(c), c.headClass]"
               :style="widthStyle(c)"
               :aria-sort="ariaSort(c)"
             >
@@ -391,14 +415,14 @@ function errorText(e: unknown): string {
             :key="rowKey(row)"
             class="border-b transition last:border-0"
             :class="[
-              (clickable || rowTo?.(row)) && 'cursor-pointer hover:bg-[var(--surface-sunken)]',
-              rowTo?.(row) && 'relative',
+              ((clickable && live(row)) || linkOf(row)) && 'cursor-pointer hover:bg-[var(--surface-sunken)]',
+              linkOf(row) && 'relative',
               checks && isPicked(row) && 'bg-[var(--accent-soft)]',
               rowClass?.(row),
             ]"
             :style="{ borderColor: 'var(--border)' }"
-            :tabindex="clickable && !rowTo?.(row) ? 0 : undefined"
-            :role="clickable && !rowTo?.(row) ? 'button' : undefined"
+            :tabindex="clickable && live(row) && !linkOf(row) ? 0 : undefined"
+            :role="clickable && live(row) && !linkOf(row) ? 'button' : undefined"
             @click="onRowClick($event, row)"
             @keydown="onRowKey($event, row)"
           >
@@ -417,7 +441,7 @@ function errorText(e: unknown): string {
               :key="c.key"
               :class="[
                 cellClasses(c),
-                rowTo?.(row) &&
+                linkOf(row) &&
                   c.key !== linkKey &&
                   '[&_:is(a,button,input,select,textarea,[role=button])]:relative [&_:is(a,button,input,select,textarea,[role=button])]:z-[1]',
               ]"
@@ -426,8 +450,8 @@ function errorText(e: unknown): string {
               <!-- The stretched link: its ::after covers the row (the <tr> is the positioned
                    ancestor), so the whole row is one real anchor. -->
               <RouterLink
-                v-if="rowTo?.(row) && c.key === linkKey"
-                :to="rowTo(row)!"
+                v-if="linkOf(row) && c.key === linkKey"
+                :to="linkOf(row)!"
                 class="rounded-sm after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-[var(--accent)]"
               >
                 <slot :name="`cell-${c.key}`" :row="row"><span v-if="blank(row, c.key)" class="subtle font-normal">—</span><template v-else>{{ field(row, c.key) }}</template></slot>

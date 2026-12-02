@@ -33,8 +33,14 @@ const props = withDefaults(
     /** The total is a real count, not an estimate: drop the "~". */
     exact?: boolean
     pageSizes?: number[]
+    /**
+     * `limit`: the read takes only a limit, no cursor (the newest N of something). No Prev/Next,
+     * and the summary says "First 50" when the page came back full — there may be more, and
+     * raising the limit is the way to see them — or "12 rows" when it did not.
+     */
+    mode?: 'cursor' | 'limit'
   }>(),
-  { loading: false, totalEstimate: undefined, exact: false, pageSizes: () => [25, 50, 100] },
+  { loading: false, totalEstimate: undefined, exact: false, pageSizes: () => [25, 50, 100], mode: 'cursor' },
 )
 
 const pageSize = defineModel<number>('pageSize')
@@ -46,6 +52,11 @@ const sizeId = useId()
 const fmt = new Intl.NumberFormat()
 
 const summary = computed(() => {
+  if (props.mode === 'limit') {
+    if (props.count === 0) return 'No rows'
+    const full = pageSize.value !== undefined && props.count >= pageSize.value
+    return full ? `First ${fmt.format(props.count)}` : `${fmt.format(props.count)} ${props.count === 1 ? 'row' : 'rows'}`
+  }
   if (props.count === 0) return props.rangeStart > 1 ? 'No more rows' : 'No rows'
   const end = props.rangeStart + props.count - 1
   const range = `${fmt.format(props.rangeStart)}–${fmt.format(end)}`
@@ -60,7 +71,7 @@ const summary = computed(() => {
 })
 
 // Hide the controls when there is nowhere to go and nothing to choose — a lone "1–12" is enough.
-const showNav = computed(() => props.hasPrev || props.hasNext)
+const showNav = computed(() => props.mode !== 'limit' && (props.hasPrev || props.hasNext))
 </script>
 
 <template>

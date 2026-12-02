@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { useSlots } from 'vue'
 import { RouterLink } from 'vue-router'
+import { slug } from '../lib/slug'
 import type { RouteLocationRaw } from 'vue-router'
 import CopyButton from './CopyButton.vue'
 
@@ -11,8 +13,9 @@ import CopyButton from './CopyButton.vue'
  * empty value is always a quiet dash, a value that is an identifier can be monospaced and
  * copied in place, and a value that names another object links to it.
  *
- * Items are data; a `#value-<key>` slot (key = `item.key ?? item.label`) overrides how one
- * value renders (a status pill, a commit with its subject). For a fact that is not a
+ * Items are data; a `#value-<key>` slot overrides how one value renders. The key is `item.key`,
+ * or else the label slugified ("Created at" → `#value-created-at`; a slot named after the raw
+ * label still works) (a status pill, a commit with its subject). For a fact that is not a
  * label/value pair at all, put your own `<div><dt/><dd/></div>` in the default slot — it joins
  * the same grid.
  */
@@ -48,7 +51,10 @@ withDefaults(
 const colsClass = { 1: '', 2: 'sm:grid-cols-2', 3: 'sm:grid-cols-3', 4: 'sm:grid-cols-2 lg:grid-cols-4' } as const
 const spanClass = { 1: '', 2: 'sm:col-span-2', 3: 'sm:col-span-3', full: 'col-span-full' } as const
 
+const slots = useSlots()
 const keyOf = (it: KeyValue) => it.key ?? it.label
+const slotOf = (it: KeyValue) =>
+  it.key ?? (slots[`value-${it.label}`] ? it.label : slug(it.label))
 
 function empty(v: KeyValue['value']): boolean {
   return v === null || v === undefined || v === ''
@@ -68,7 +74,7 @@ function text(v: KeyValue['value']): string {
     <div v-for="it in items" :key="keyOf(it)" class="min-w-0" :class="it.span && spanClass[it.span]">
       <dt class="eyebrow">{{ it.label }}</dt>
       <dd class="mt-1 flex min-w-0 items-center gap-1 leading-snug" :class="it.mono && 'font-mono text-[0.8125rem]'">
-        <slot :name="`value-${keyOf(it)}`" :item="it">
+        <slot :name="`value-${slotOf(it)}`" :item="it">
           <span v-if="empty(it.value)" class="subtle" aria-label="Not set">—</span>
           <RouterLink
             v-else-if="it.to"

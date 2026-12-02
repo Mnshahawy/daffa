@@ -123,7 +123,16 @@ export type QueryState<S extends Schema> = { [K in keyof S]: WritableComputedRef
   $isDefault(...keys: (keyof S)[]): boolean
 }
 
-export function useQueryState<S extends Schema>(schema: S): QueryState<S> {
+export interface QueryStateOptions {
+  /**
+   * Prepended to every URL key, so two views on one page (sibling tabs, a list inside a detail
+   * page) can both have a `q` without overwriting each other: `{ prefix: 'logs.' }` → `?logs.q=`.
+   */
+  prefix?: string
+}
+
+export function useQueryState<S extends Schema>(schema: S, options: QueryStateOptions = {}): QueryState<S> {
+  const urlKey = (k: string) => (options.prefix ?? '') + k
   const route = useRoute()
   const router = useRouter()
 
@@ -137,8 +146,8 @@ export function useQueryState<S extends Schema>(schema: S): QueryState<S> {
     const next: LocationQuery = { ...route.query }
     for (const [k, v] of Object.entries(pending)) {
       const s = schema[k].serialize(v)
-      if (s === undefined) delete next[k]
-      else next[k] = s as LocationQuery[string]
+      if (s === undefined) delete next[urlKey(k)]
+      else next[urlKey(k)] = s as LocationQuery[string]
     }
     const done = () => {
       for (const k of Object.keys(pending)) delete pending[k]
@@ -156,7 +165,7 @@ export function useQueryState<S extends Schema>(schema: S): QueryState<S> {
 
   function read(key: string): unknown {
     if (key in pending) return pending[key]
-    return schema[key].parse(route.query[key])
+    return schema[key].parse(route.query[urlKey(key)])
   }
 
   const out: Record<string, unknown> = {}

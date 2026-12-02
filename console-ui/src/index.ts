@@ -18,7 +18,7 @@ export { default as BaseButton } from './components/BaseButton.vue'
 export { default as ComboBox } from './components/ComboBox.vue'
 export { default as ConfirmHost } from './components/ConfirmHost.vue'
 export { default as CopyButton } from './components/CopyButton.vue'
-export { default as DataTable } from './components/DataTable.vue'
+export { default as DataTable, defineColumns } from './components/DataTable.vue'
 export type { Column, SortState } from './components/DataTable.vue'
 export { default as DetailHeader } from './components/DetailHeader.vue'
 export type { Fact } from './components/DetailHeader.vue'
@@ -56,7 +56,8 @@ export { theme, resolved, initTheme, type Theme } from './lib/theme'
 
 // ── List state ───────────────────────────────────────────────────────────────
 export { usePagedList, type Page, type PagedListOptions } from './lib/paged'
-export { useQueryState, query, type QueryField, type QueryState } from './lib/query'
+export { useQueryState, query, type QueryField, type QueryState, type QueryStateOptions } from './lib/query'
+export { useResource, type ResourceOptions } from './lib/resource'
 
 // ── Vocabulary / helpers ─────────────────────────────────────────────────────
 export { toneVar, toneSoftVar, type Tone, type Status } from './lib/status'

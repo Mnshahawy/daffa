@@ -17,6 +17,11 @@ import { toneSoftVar, toneVar, type Tone } from '../lib/status'
  * names no tab — a stale link, a tab this person cannot see — falls back to the first tab
  * rather than showing a strip with nothing selected and nothing underneath.
  *
+ * When the page itself must know the tab before it renders (it loads per tab), keep the tab in
+ * the page instead — `useQueryState({ tab: query.oneOf([...], 'overview') })` — and bind
+ * `v-model` to that ref without `syncQuery`: the page's own setup then reads the URL first,
+ * where this component's would only correct it after mount.
+ *
  * Keyboard: the strip is one tab stop; arrows (flipped in a right-to-left page), Home and End
  * move between tabs, per the WAI-ARIA tabs pattern with automatic activation.
  */
@@ -28,6 +33,8 @@ export interface Tab {
   /** Colours the count when it means something (failures in danger). Default neutral. */
   badgeTone?: Tone
   disabled?: boolean
+  /** Not shown at all — a tab this person may not open (gate it on a capability here). */
+  hidden?: boolean
 }
 
 const props = defineProps<{
@@ -46,7 +53,8 @@ const uid = useId()
 const route = props.syncQuery ? useRoute() : undefined
 const router = props.syncQuery ? useRouter() : undefined
 
-const enabled = computed(() => props.tabs.filter((t) => !t.disabled))
+const shown = computed(() => props.tabs.filter((t) => !t.hidden))
+const enabled = computed(() => shown.value.filter((t) => !t.disabled))
 const valid = (k: unknown): k is string => typeof k === 'string' && enabled.value.some((t) => t.key === k)
 const first = computed(() => enabled.value[0]?.key ?? '')
 
@@ -106,7 +114,7 @@ const fmt = new Intl.NumberFormat()
   <div>
     <div class="mb-4 flex flex-wrap gap-1" role="tablist" :aria-label="label" @keydown="onKey">
       <button
-        v-for="t in tabs"
+        v-for="t in shown"
         :id="tabId(t.key)"
         :key="t.key"
         type="button"
@@ -134,7 +142,7 @@ const fmt = new Intl.NumberFormat()
       </button>
     </div>
 
-    <template v-for="t in tabs" :key="t.key">
+    <template v-for="t in shown" :key="t.key">
       <div
         v-if="current === t.key || (!unmount && visited.has(t.key))"
         v-show="current === t.key"

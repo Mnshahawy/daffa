@@ -1,9 +1,12 @@
 <script setup lang="ts">
+import { useSlots } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { RouteLocationRaw } from 'vue-router'
+import CopyButton from './CopyButton.vue'
 import PageHeader from './PageHeader.vue'
 import StatusPill from './StatusPill.vue'
 import type { Status } from '../lib/status'
+import { slug } from '../lib/slug'
 
 /**
  * The top of an object's page: where it sits (crumbs), what it is called, what state it is
@@ -13,12 +16,23 @@ import type { Status } from '../lib/status'
  * the first question anybody opens an object page to answer. The facts row is for what
  * identifies the object at a glance (owner, created, size) — the full list belongs in a
  * KeyValueList below, and repeating all of it up here only pushes the content off screen.
+ *
+ * A fact can be copied (an id), can link (its owner, shown by name while linking by id), and
+ * can be replaced wholesale by a `#fact-<key>` slot — key is `fact.key` or the slugified
+ * label — which renders in the fact's own place, so custom and plain facts interleave in
+ * the order of `facts`. `#facts` appends after them.
  */
 export interface Fact {
   label: string
   value?: string | number | null
+  /** What is shown, when it differs from `value` (which is what gets copied). */
+  display?: string
+  /** Slot name and v-for key. Default: the label, slugified. */
+  key?: string
   mono?: boolean
   to?: RouteLocationRaw
+  /** A copy button: `true` copies `value`, a string copies that instead. */
+  copy?: boolean | string
   /** Full value on hover — for a shortened one (an id, a relative time). */
   title?: string
 }
@@ -31,6 +45,10 @@ defineProps<{
   statuses?: Status[]
   facts?: Fact[]
 }>()
+
+const slots = useSlots()
+const keyOf = (f: Fact) => f.key ?? slug(f.label)
+const blank = (f: Fact) => f.value === null || f.value === undefined || f.value === ''
 </script>
 
 <template>
@@ -48,16 +66,25 @@ defineProps<{
 
     <dl
       v-if="facts?.length || $slots.facts"
-      class="mt-2 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-xs tabular-nums"
+      class="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs tabular-nums"
     >
-      <div v-for="f in facts" :key="f.label" class="flex min-w-0 items-baseline gap-1.5">
+      <div v-for="f in facts" :key="keyOf(f)" class="flex min-w-0 items-center gap-1.5">
         <dt class="subtle">{{ f.label }}</dt>
-        <dd class="min-w-0 truncate" :class="f.mono && 'font-mono'" :title="f.title">
-          <span v-if="f.value === null || f.value === undefined || f.value === ''" class="subtle">—</span>
-          <RouterLink v-else-if="f.to" :to="f.to" class="text-[var(--accent-text)] hover:underline">
-            {{ f.value }}
+        <dd class="flex min-w-0 items-center gap-0.5" :class="f.mono && 'font-mono'" :title="f.title">
+          <slot v-if="slots[`fact-${keyOf(f)}`]" :name="`fact-${keyOf(f)}`" :fact="f" />
+          <span v-else-if="blank(f) && !f.display" class="subtle">—</span>
+          <RouterLink v-else-if="f.to" :to="f.to" class="truncate text-[var(--accent-text)] hover:underline">
+            {{ f.display ?? f.value }}
           </RouterLink>
-          <template v-else>{{ f.value }}</template>
+          <span v-else class="truncate">{{ f.display ?? f.value }}</span>
+          <CopyButton
+            v-if="f.copy && !blank(f)"
+            :text="typeof f.copy === 'string' ? f.copy : String(f.value)"
+            size="xs"
+            label=""
+            :aria-label="`Copy ${f.label}`"
+            class="-my-1 shrink-0"
+          />
         </dd>
       </div>
       <slot name="facts" />
