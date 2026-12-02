@@ -65,7 +65,7 @@ const showNav = computed(() => props.hasPrev || props.hasNext)
 
 <template>
   <nav class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2" aria-label="Pagination">
-    <p class="subtle font-mono text-xs tabular-nums" aria-live="polite">{{ summary }}</p>
+    <p class="muted text-xs tabular-nums" aria-live="polite">{{ summary }}</p>
 
     <div class="flex items-center gap-3">
       <div v-if="pageSize !== undefined" class="flex items-center gap-1.5">

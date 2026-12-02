@@ -67,7 +67,7 @@ function text(v: KeyValue['value']): string {
   >
     <div v-for="it in items" :key="keyOf(it)" class="min-w-0" :class="it.span && spanClass[it.span]">
       <dt class="eyebrow">{{ it.label }}</dt>
-      <dd class="mt-0.5 flex min-w-0 items-center gap-1" :class="it.mono && 'font-mono text-xs'">
+      <dd class="mt-1 flex min-w-0 items-center gap-1 leading-snug" :class="it.mono && 'font-mono text-[0.8125rem]'">
         <slot :name="`value-${keyOf(it)}`" :item="it">
           <span v-if="empty(it.value)" class="subtle" aria-label="Not set">—</span>
           <RouterLink

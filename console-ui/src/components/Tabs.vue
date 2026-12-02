@@ -123,7 +123,7 @@ const fmt = new Intl.NumberFormat()
         {{ t.label }}
         <span
           v-if="t.count !== undefined"
-          class="rounded px-1 font-mono text-[10px] tabular-nums"
+          class="rounded px-1 text-[11px] font-medium tabular-nums"
           :style="{
             color: t.badgeTone ? toneVar[t.badgeTone] : 'var(--text-subtle)',
             background: t.badgeTone ? toneSoftVar[t.badgeTone] : 'var(--surface-sunken)',

@@ -51,7 +51,7 @@ const fmt = new Intl.NumberFormat()
       {{ o.label }}
       <span
         v-if="o.count !== undefined"
-        class="font-mono text-[10px] tabular-nums"
+        class="text-[11px] font-medium tabular-nums"
         :style="{ color: o.tone && o.count > 0 ? toneVar[o.tone] : 'var(--text-subtle)' }"
       >
         {{ fmt.format(o.count) }}

@@ -33,7 +33,8 @@ the copies drifting.
   (`searchable` forces it); `load(query)` makes it an async lookup; `multiple` takes an
   array model and shows chips.
 - **Lists** — `DataTable` (declared columns, `#cell-<key>` slots, server-side sort,
-  dim-while-reloading, row links via `rowTo`, optional `v-model:selected`, `#empty` /
+  dim-while-reloading, row links via `rowTo`, optional `v-model:selected` behind a
+  Select/Done toggle (`v-model:selecting`), tabular digits, `primary` / `mono` columns, `#empty` /
   `#error` / `#footer`), `Pager` (cursor Prev/Next, page size, "51–100 of ~1,240"),
   `FilterBar` (search · filters · clear · actions in one row), `FilterField` (inline label for a filter control) and `QuickFilters`
   (segmented, `aria-pressed`, optional counts).

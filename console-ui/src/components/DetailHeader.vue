@@ -48,7 +48,7 @@ defineProps<{
 
     <dl
       v-if="facts?.length || $slots.facts"
-      class="mt-2 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-xs"
+      class="mt-2 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-xs tabular-nums"
     >
       <div v-for="f in facts" :key="f.label" class="flex min-w-0 items-baseline gap-1.5">
         <dt class="subtle">{{ f.label }}</dt>

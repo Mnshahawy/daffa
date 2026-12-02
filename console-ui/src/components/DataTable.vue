@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T">
-import { computed, getCurrentInstance } from 'vue'
+import { computed, getCurrentInstance, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { RouteLocationRaw } from 'vue-router'
 import AppIcon from './AppIcon.vue'
@@ -36,6 +36,18 @@ import BaseButton from './BaseButton.vue'
  * - **Selection is keys, not rows.** `v-model:selected` is a Set of `rowKey` values, so it
  *   survives a refetch that hands back new row objects. The header checkbox selects what is
  *   on this page — the only rows the person can see.
+ * - **Checkboxes only when you are selecting.** A column of checkboxes on every list is noise
+ *   for the nine visits in ten that only read, and it pushes the column you scan by off its
+ *   edge. So the column is hidden until a "Select" toggle at the end of the header turns it on
+ *   (or the caller does, through `v-model:selecting`). Turning it off CLEARS the selection: a
+ *   bulk action must never act on rows that are picked but no longer visibly so. A selection
+ *   handed in from outside shows the column regardless, for the same reason.
+ *
+ * Type, deliberately: digits are tabular so a column of sizes or counts lines up by place
+ * value; the primary column (the row's link, or `primary`) is medium weight because it is
+ * what the eye runs down; `mono` is set a step larger than the kit's `text-xs` mono so an
+ * identifier sits on the same visual size as the sans beside it; an empty cell is a quiet
+ * dash, not a full-strength one competing with real values.
  */
 export interface Column {
   key: string
@@ -61,6 +73,10 @@ export interface Column {
   truncate?: boolean
   /** With `rowTo`: this column carries the row's link. Default: the first column. */
   link?: boolean
+  /** The column the eye runs down: medium weight. Default: the link column, when rows link. */
+  primary?: boolean
+  /** Identifiers, hashes, addresses: monospaced, optically matched to the sans. */
+  mono?: boolean
 }
 
 export interface SortState {
@@ -88,8 +104,10 @@ const props = withDefaults(
     isSelectable?: (row: T) => boolean
     /** How many placeholder rows the first load draws. */
     skeletonRows?: number
+    /** With selection: draw the built-in Select/Done toggle. Off when the caller has its own. */
+    selectToggle?: boolean
   }>(),
-  { loading: false, error: undefined, skeletonRows: 5 },
+  { loading: false, error: undefined, skeletonRows: 5, selectToggle: true },
 )
 
 const emit = defineEmits<{
@@ -102,6 +120,8 @@ const emit = defineEmits<{
 
 /** Selection is on when the caller binds `v-model:selected`. */
 const selected = defineModel<Set<Key>>('selected')
+/** Whether the checkbox column is showing. Local state unless the caller binds it. */
+const selecting = defineModel<boolean>('selecting', { default: false })
 
 // Vue exposes which listeners are bound via the vnode props; a table without a row handler
 // must not pretend its rows are buttons.
@@ -114,13 +134,33 @@ const selectable = computed(
 
 const linkKey = computed(() => (props.columns.find((c) => c.link) ?? props.columns[0])?.key)
 const hasStretch = computed(() => props.columns.some((c) => c.width === 'stretch'))
-const colspan = computed(() => props.columns.length + (selectable.value ? 1 : 0))
+
+const checks = computed(() => selectable.value && (selecting.value || (selected.value?.size ?? 0) > 0))
+const toggleCell = computed(() => selectable.value && props.selectToggle)
+const colspan = computed(
+  () => props.columns.length + (checks.value ? 1 : 0) + (toggleCell.value ? 1 : 0),
+)
+
+function setSelecting(on: boolean) {
+  selecting.value = on
+  if (!on && current().size) commit(new Set())
+}
+
+function isPrimary(c: Column): boolean {
+  if (props.columns.some((x) => x.primary)) return !!c.primary
+  return !!props.rowTo && c.key === linkKey.value
+}
 
 const firstLoad = computed(() => props.loading && props.rows.length === 0 && !props.error)
 const showEmpty = computed(() => !props.loading && !props.error && props.rows.length === 0)
 
 function field(row: T, key: string): unknown {
   return (row as Record<string, unknown>)[key]
+}
+
+function blank(row: T, key: string): boolean {
+  const v = field(row, key)
+  return v === null || v === undefined || v === ''
 }
 
 function alignClass(c: Column): string {
@@ -138,6 +178,8 @@ function cellClasses(c: Column): unknown[] {
   return [
     'px-4 py-2.5',
     alignClass(c),
+    isPrimary(c) && 'font-medium',
+    c.mono && 'font-mono text-[0.8125rem]',
     c.cellClass,
     c.truncate && 'max-w-0 truncate',
     hasStretch.value && c.width !== 'stretch' && !c.truncate && 'whitespace-nowrap',
@@ -168,6 +210,19 @@ function toggleSort(c: Column) {
 }
 
 // ── selection ───────────────────────────────────────────────────────────────
+// The model only catches up when the parent re-renders, so two picks in one tick (a fast
+// double click, a keyboard repeat) would each start from the same stale Set and the first
+// would be lost. Writes go through `latest` until the model reflects them.
+let latest: Set<Key> | undefined
+watch(selected, () => (latest = undefined), { flush: 'sync' })
+function current(): Set<Key> {
+  return latest ?? selected.value ?? new Set()
+}
+function commit(next: Set<Key>) {
+  latest = next
+  selected.value = next
+}
+
 const canPick = (row: T) => props.isSelectable?.(row) ?? true
 const pickable = computed(() => props.rows.filter(canPick).map(props.rowKey))
 const pickedHere = computed(() => pickable.value.filter((k) => selected.value?.has(k)).length)
@@ -180,18 +235,18 @@ function isPicked(row: T): boolean {
 
 function togglePick(row: T) {
   if (!canPick(row)) return
-  const next = new Set(selected.value ?? [])
+  const next = new Set(current())
   const k = props.rowKey(row)
   if (next.has(k)) next.delete(k)
   else next.add(k)
-  selected.value = next
+  commit(next)
 }
 
 function toggleAll() {
-  const next = new Set(selected.value ?? [])
+  const next = new Set(current())
   if (allPicked.value) for (const k of pickable.value) next.delete(k)
   else for (const k of pickable.value) next.add(k)
-  selected.value = next
+  commit(next)
 }
 
 // ── row activation ──────────────────────────────────────────────────────────
@@ -235,7 +290,7 @@ function errorText(e: unknown): string {
       <table class="w-full text-sm" :aria-busy="loading || undefined">
         <thead>
           <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-            <th v-if="selectable" class="w-10 px-4 py-2.5">
+            <th v-if="checks" class="w-10 py-2.5 pl-4 pr-0">
               <input
                 type="checkbox"
                 class="relative z-[1] align-middle accent-[var(--accent)]"
@@ -250,7 +305,7 @@ function errorText(e: unknown): string {
               v-for="c in columns"
               :key="c.key"
               scope="col"
-              class="eyebrow px-4 py-2.5 font-medium"
+              class="eyebrow whitespace-nowrap px-4 py-2.5 align-bottom font-medium"
               :class="[alignClass(c), c.headClass]"
               :style="widthStyle(c)"
               :aria-sort="ariaSort(c)"
@@ -273,6 +328,21 @@ function errorText(e: unknown): string {
                 />
               </button>
               <template v-else>{{ c.label }}</template>
+            </th>
+            <th v-if="toggleCell" class="w-px whitespace-nowrap py-1.5 pl-0 pr-2 text-end align-bottom">
+              <button
+                type="button"
+                class="rounded-md border px-1.5 py-0.5 text-[11px] font-medium transition hover:text-[var(--text)]"
+                :class="checks ? 'text-[var(--accent-text)]' : 'subtle hover:bg-[var(--surface-sunken)]'"
+                :style="{
+                  borderColor: checks ? 'var(--accent)' : 'var(--border)',
+                  background: checks ? 'var(--accent-soft)' : undefined,
+                }"
+                :aria-pressed="checks"
+                @click="setSelecting(!checks)"
+              >
+                {{ checks ? 'Done' : 'Select' }}
+              </button>
             </th>
           </tr>
         </thead>
@@ -298,13 +368,14 @@ function errorText(e: unknown): string {
             class="border-b last:border-0"
             :style="{ borderColor: 'var(--border)' }"
           >
-            <td v-if="selectable" class="px-4 py-3" />
+            <td v-if="checks" class="py-3 pl-4 pr-0" />
             <td v-for="c in columns" :key="c.key" class="px-4 py-3" :class="alignClass(c)">
               <span
                 class="inline-block h-3 animate-pulse rounded"
                 :style="{ background: 'var(--surface-sunken)', width: `${40 + ((i * 7 + c.key.length * 13) % 45)}%` }"
               />
             </td>
+            <td v-if="toggleCell" />
           </tr>
         </tbody>
 
@@ -314,7 +385,7 @@ function errorText(e: unknown): string {
           </tr>
         </tbody>
 
-        <tbody v-else class="transition-opacity" :class="loading && 'opacity-55'">
+        <tbody v-else class="tabular-nums leading-5 transition-opacity" :class="loading && 'opacity-55'">
           <tr
             v-for="row in rows"
             :key="rowKey(row)"
@@ -322,7 +393,7 @@ function errorText(e: unknown): string {
             :class="[
               (clickable || rowTo?.(row)) && 'cursor-pointer hover:bg-[var(--surface-sunken)]',
               rowTo?.(row) && 'relative',
-              selectable && isPicked(row) && 'bg-[var(--accent-soft)]',
+              checks && isPicked(row) && 'bg-[var(--accent-soft)]',
               rowClass?.(row),
             ]"
             :style="{ borderColor: 'var(--border)' }"
@@ -331,7 +402,7 @@ function errorText(e: unknown): string {
             @click="onRowClick($event, row)"
             @keydown="onRowKey($event, row)"
           >
-            <td v-if="selectable" class="w-10 px-4 py-2.5">
+            <td v-if="checks" class="w-10 py-2.5 pl-4 pr-0">
               <input
                 type="checkbox"
                 class="relative z-[1] align-middle accent-[var(--accent)]"
@@ -359,10 +430,11 @@ function errorText(e: unknown): string {
                 :to="rowTo(row)!"
                 class="rounded-sm after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-[var(--accent)]"
               >
-                <slot :name="`cell-${c.key}`" :row="row">{{ field(row, c.key) ?? '—' }}</slot>
+                <slot :name="`cell-${c.key}`" :row="row"><span v-if="blank(row, c.key)" class="subtle font-normal">—</span><template v-else>{{ field(row, c.key) }}</template></slot>
               </RouterLink>
-              <slot v-else :name="`cell-${c.key}`" :row="row">{{ field(row, c.key) ?? '—' }}</slot>
+              <slot v-else :name="`cell-${c.key}`" :row="row"><span v-if="blank(row, c.key)" class="subtle font-normal">—</span><template v-else>{{ field(row, c.key) }}</template></slot>
             </td>
+            <td v-if="toggleCell" />
           </tr>
         </tbody>
       </table>
