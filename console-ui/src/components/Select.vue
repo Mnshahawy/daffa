@@ -43,9 +43,12 @@ import AppIcon from './AppIcon.vue'
  * Rich rows. `#option="{ option, active, selected }"` replaces an option's label block (a name,
  * a status pill and a mono id on one row); the selection check and the multiple checkbox stay
  * the component's, so every list marks the current choice the same way. `#value="{ option,
- * label }"` does the same for the closed trigger (single only; `option` is undefined for a value
- * whose option was never seen), so a pill or an id can sit INSIDE the control instead of beside
- * it — and mono goes on the id alone, not forced over the whole trigger through `selectClass`.
+ * label }"` does the same for the closed trigger, so a pill or an id can sit INSIDE the control
+ * instead of beside it — and mono goes on the id alone, not forced over the whole trigger
+ * through `selectClass`. Single mode only. It renders only when the value RESOLVES: to an
+ * option (listed now, or seen before — then `option` is set) or to `valueLabel` (then `option`
+ * is undefined and `label` is the valueLabel). An empty model, or a value nothing resolves,
+ * shows the plain trigger: the placeholder, or nothing.
  *
  * `clearable` puts a clear button on the trigger that sets the model to `null` (`[]` with
  * `multiple`); Delete or Backspace on the trigger does the same. It replaces the "All" / "None"

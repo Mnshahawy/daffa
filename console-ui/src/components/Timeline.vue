@@ -21,11 +21,16 @@ import { toneVar, type Tone } from '../lib/status'
  * truth, so the component does the sorting rather than trusting the caption to the caller.
  * Without `order` the items are shown as given, with no caption.
  *
+ * An event whose time is not known (no `at`, or one that does not parse) still gets a row: its
+ * time column says so (`unknownLabel`, default "Time unknown") rather than going blank, and
+ * with `order` it sorts LAST in either direction — it cannot be placed, and putting it first
+ * would read as "most recent".
+ *
  * Semantics: an `<ol>` (the order is the point) and a `<time datetime>` per event.
  */
 export interface TimelineItem {
-  /** ISO 8601 timestamp of the event. */
-  at: string
+  /** ISO 8601 timestamp of the event. Absent or unparseable: shown as unknown, sorted last. */
+  at?: string | null
   key: string | number
   /** Colour of the event's dot. Default neutral. */
   tone?: Tone
@@ -40,8 +45,10 @@ const props = withDefaults(
     order?: 'newest-first' | 'oldest-first'
     /** Tighter rows, for a timeline inside a panel. */
     dense?: boolean
+    /** The time column of an event with no known time. */
+    unknownLabel?: string
   }>(),
-  { order: undefined, dense: false },
+  { order: undefined, dense: false, unknownLabel: 'Time unknown' },
 )
 
 defineSlots<{
@@ -52,22 +59,30 @@ defineSlots<{
   empty?: () => unknown
 }>()
 
-const ms = (iso: string) => {
+/** Epoch ms, or undefined for an event whose time is not known. */
+const ms = (iso?: string | null): number | undefined => {
+  if (!iso) return undefined
   const t = new Date(iso).getTime()
-  return Number.isNaN(t) ? 0 : t
+  return Number.isNaN(t) ? undefined : t
 }
+const known = (item: TimelineItem) => ms(item.at) !== undefined
 
 const shown = computed(() => {
   if (!props.order) return props.items
   const sign = props.order === 'newest-first' ? -1 : 1
-  // Array.prototype.sort is stable, so events with one timestamp keep the caller's order.
-  return [...props.items].sort((a, b) => sign * (ms(a.at) - ms(b.at)))
+  // Array.prototype.sort is stable, so events with one timestamp — and the unknown ones,
+  // among themselves — keep the caller's order.
+  return [...props.items].sort((a, b) => {
+    const x = ms(a.at)
+    const y = ms(b.at)
+    if (x === undefined || y === undefined) return (x === undefined ? 1 : 0) - (y === undefined ? 1 : 0)
+    return sign * (x - y)
+  })
 })
 
 const thisYear = new Date().getFullYear()
 function stamp(iso: string): string {
   const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
   return d.toLocaleString(undefined, {
     month: 'short',
     day: 'numeric',
@@ -76,10 +91,7 @@ function stamp(iso: string): string {
     minute: '2-digit',
   })
 }
-const full = (iso: string) => {
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString()
-}
+const full = (iso: string) => new Date(iso).toLocaleString()
 
 const dot = (t?: Tone) => toneVar[t ?? 'neutral']
 </script>
@@ -100,10 +112,11 @@ const dot = (t?: Tone) => toneVar[t ?? 'neutral']
       >
         <div class="text-end text-xs tabular-nums" :class="dense ? 'pe-2 pt-0.5' : 'pe-3 pt-0.5'">
           <slot name="time" :item="item">
-            <time :datetime="item.at" :title="full(item.at)" class="flex flex-col items-end">
-              <span class="muted whitespace-nowrap">{{ stamp(item.at) }}</span>
-              <span v-if="!dense" class="subtle whitespace-nowrap">{{ ago(item.at, { terse: true }) }}</span>
+            <time v-if="known(item)" :datetime="item.at!" :title="full(item.at!)" class="flex flex-col items-end">
+              <span class="muted whitespace-nowrap">{{ stamp(item.at!) }}</span>
+              <span v-if="!dense" class="subtle whitespace-nowrap">{{ ago(item.at!, { terse: true }) }}</span>
             </time>
+            <span v-else class="subtle italic">{{ unknownLabel }}</span>
           </slot>
         </div>
 

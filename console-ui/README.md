@@ -39,7 +39,8 @@ the copies drifting.
   viewport); `fit` sizes the trigger the same way. A search box appears from 8 options
   (`searchable` forces it); `load(query)` makes it an async lookup; `multiple` takes an
   array model and shows chips. `#option="{ option, active, selected }"` and `#value="{ option,
-  label }"` render rich rows and a rich trigger (a pill, a mono id); `clearable` adds a clear
+  label }"` render rich rows and a rich trigger (a pill, a mono id; `#value` only when the
+  value resolves to an option or to `valueLabel`); `clearable` adds a clear
   button (model → `null`); `freeEntry` + `validate` offer "Use “<text>”" for a value the list
   does not have; `#empty="{ query }"` replaces "No matches".
 - **Lists** — `DataTable` (declared columns, `#cell-<key>` slots, server-side sort,
@@ -89,7 +90,8 @@ the copies drifting.
 - **`Timeline`** — a history, one event per row: a narrow time column (absolute, relative
   beneath; `#time` to replace), a rail with a `tone`-coloured dot, then `#title` / `#meta` /
   `#body`. `order: 'newest-first' | 'oldest-first'` sorts by `at` and captions it; `dense`
-  for panels. An `<ol>` with `<time datetime>`.
+  for panels. An item with no (or an unparseable) `at` shows `unknownLabel` ("Time unknown")
+  and sorts last in either order. An `<ol>` with `<time datetime>`.
 - **Channels** — `toast` (transient feedback, errors linger), `confirm` (typed/checkbox
   confirm flow), `theme` (system/light/dark with per-app storage key).
 - **Helpers** — `hasCap` (BigInt capability masking), `setTitle`, `ago` / `bytes` /
