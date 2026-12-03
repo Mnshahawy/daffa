@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Mnshahawy/daffa/internal/acmex"
 	"github.com/Mnshahawy/daffa/internal/auth"
 	"github.com/Mnshahawy/daffa/internal/backups"
 	"github.com/Mnshahawy/daffa/internal/caps"
@@ -61,6 +62,10 @@ type Server struct {
 	// certAlarms keeps the certificate worker's escalation memory, so an hourly sweep
 	// warns once per stage instead of once per hour.
 	certAlarms *certAlarms
+	// acme talks to ACME CAs and DNS providers; acmeBusy is the set of certificates with an
+	// order running. See acme.go.
+	acme     acmeEngine
+	acmeBusy *acmeInflight
 
 	// Background-worker lifecycle. Start derives workerCtx from the process context and runs
 	// every long-lived loop under wg; Stop cancels workerCtx and waits for them, so a shutdown
@@ -74,6 +79,9 @@ type Server struct {
 
 func NewServer(cfg *config.Config, st *store.Store, pool *dockerx.Pool, sealer *config.Sealer) *Server {
 	capCache := caps.NewCache(st)
+	if cfg != nil {
+		acmex.SetResolvers(cfg.ACMEResolvers)
+	}
 	s := &Server{
 		cfg:      cfg,
 		store:    st,
@@ -94,6 +102,8 @@ func NewServer(cfg *config.Config, st *store.Store, pool *dockerx.Pool, sealer *
 		collector:  monitor.NewCollector(st, pool, slog.Default()),
 		retention:  monitor.NewRetention(st, slog.Default()),
 		certAlarms: &certAlarms{},
+		acme:       realACME{},
+		acmeBusy:   &acmeInflight{},
 	}
 
 	// The evaluator runs on the back of each collection round rather than on a ticker of its
@@ -1113,7 +1123,7 @@ func (s *Server) apiRoutes() []route {
 		{pattern: "GET /api/certs/bundle", cap: caps.CertsView, scope: scopeAny, h: s.handleTrustBundle},
 
 		//oapi:summary List certificates — names, SANs and expiry, never the private key
-		//oapi:enum Certificate.status ok|error
+		//oapi:enum Certificate.status ok|error|pending
 		{pattern: "GET /api/certs", cap: caps.CertsView, scope: scopeAny, h: s.handleListCertificates,
 			resp: []certView(nil), ts: "certs"},
 		// Issue from a signing CA (ca_id + sans), or upload a cert_pem/chain_pem/key_pem
@@ -1144,6 +1154,68 @@ func (s *Server) apiRoutes() []route {
 		//oapi:summary Delete a certificate no delivery carries
 		{pattern: "DELETE /api/certs/{id}", cap: caps.CertsEdit, scope: scopeGlobal, h: s.handleDeleteCertificate,
 			resp: map[string]string(nil), ts: "deleteCert"},
+
+		// ACME: certificates from a public CA (Let's Encrypt, Google Trust Services, any
+		// RFC 8555 directory), validated over DNS. An issuer is an ACCOUNT at a CA; creating
+		// one registers it there, and its key is sealed. See .ai/acme.md.
+		//oapi:summary List the ACME CAs Daffa knows by name, with their staging twins
+		{pattern: "GET /api/certs/acme/presets", cap: caps.CertsView, scope: scopeAny, h: s.handleACMEPresets,
+			resp: []acmex.Preset(nil), ts: "acmePresets"},
+		// What a certificate form offers for ACME: issuers and DNS providers by name only,
+		// so certs.view is enough to fill the dropdowns.
+		//oapi:summary List ACME issuers and DNS providers by name, for a certificate form
+		{pattern: "GET /api/certs/acme/options", cap: caps.CertsView, scope: scopeAny, h: s.handleACMEOptions,
+			resp: acmeOptionsView{}, ts: "acmeOptions"},
+		// Reads a directory before an account is made there: its terms, whether it needs an
+		// external account binding, and the profiles it offers.
+		//oapi:summary Read an ACME directory — terms, binding requirement, profiles
+		{pattern: "POST /api/certs/acme/probe", cap: caps.CertsEdit, scope: scopeGlobal, h: s.handleProbeACME,
+			req: acmeProbeRequest{}, resp: acmex.Directory{}, ts: "probeACME"},
+		//oapi:summary List ACME issuers — accounts at CAs, never their keys
+		{pattern: "GET /api/certs/acme/issuers", cap: caps.CertsView, scope: scopeAny, h: s.handleListACMEIssuers,
+			resp: []acmeIssuerView(nil), ts: "acmeIssuers"},
+		// Registers an account at the CA. agree_tos must be true: registration asserts the
+		// person's acceptance of the CA's terms. The external account binding (eab_kid,
+		// eab_hmac — Google Trust Services requires one) is used for this call only and not
+		// stored.
+		//oapi:summary Create an ACME issuer — register an account at a CA
+		//oapi:example req {"name": "letsencrypt", "directory_url": "https://acme-v02.api.letsencrypt.org/directory", "email": "ops@example.com", "agree_tos": true}
+		{pattern: "POST /api/certs/acme/issuers", cap: caps.CertsEdit, scope: scopeGlobal, h: s.handleCreateACMEIssuer,
+			req: acmeIssuerRequest{}, resp: acmeIssuerView{}, ts: "createACMEIssuer"},
+		//oapi:summary Change an ACME issuer's profile
+		{pattern: "PUT /api/certs/acme/issuers/{id}", cap: caps.CertsEdit, scope: scopeGlobal, h: s.handleUpdateACMEIssuer,
+			req: acmeIssuerRequest{}, resp: acmeIssuerView{}, ts: "updateACMEIssuer"},
+		// Refused while certificates renew through it.
+		//oapi:summary Delete an ACME issuer no certificate uses
+		{pattern: "DELETE /api/certs/acme/issuers/{id}", cap: caps.CertsEdit, scope: scopeGlobal, h: s.handleDeleteACMEIssuer,
+			resp: map[string]string(nil), ts: "deleteACMEIssuer"},
+
+		// DNS providers: credentials Daffa writes DNS records with — today the validation
+		// records of ACME's DNS-01 — fenced to the zones each declares. Secrets are sealed and
+		// never served back; secrets_set names which are stored.
+		//oapi:summary List DNS providers — kinds and zones, never their secrets
+		{pattern: "GET /api/certs/dns-providers", cap: caps.DNSView, scope: scopeAny, h: s.handleListDNSProviders,
+			resp: []dnsProviderView(nil), ts: "dnsProviders"},
+		//oapi:summary List the DNS provider kinds Daffa can drive, with their settings
+		{pattern: "GET /api/certs/dns-providers/kinds", cap: caps.DNSView, scope: scopeAny, h: s.handleDNSProviderKinds,
+			resp: []acmex.Kind(nil), ts: "dnsProviderKinds"},
+		//oapi:summary Add a DNS provider
+		//oapi:example req {"name": "cloudflare-validation", "kind": "cloudflare", "secrets": {"api_token": "…"}, "zones": ["acme-validation.example.com"]}
+		{pattern: "POST /api/certs/dns-providers", cap: caps.DNSEdit, scope: scopeGlobal, h: s.handleCreateDNSProvider,
+			req: dnsProviderRequest{}, resp: dnsProviderView{}, ts: "createDNSProvider"},
+		// A secret left out or empty keeps the stored value.
+		//oapi:summary Change a DNS provider's settings, secrets or zones
+		{pattern: "PUT /api/certs/dns-providers/{id}", cap: caps.DNSEdit, scope: scopeGlobal, h: s.handleUpdateDNSProvider,
+			req: dnsProviderRequest{}, resp: dnsProviderView{}, ts: "updateDNSProvider"},
+		// Refused while certificates validate through it.
+		//oapi:summary Delete a DNS provider no certificate uses
+		{pattern: "DELETE /api/certs/dns-providers/{id}", cap: caps.DNSEdit, scope: scopeGlobal, h: s.handleDeleteDNSProvider,
+			resp: map[string]string(nil), ts: "deleteDNSProvider"},
+		// Where each name's validation record would be written (after following CNAMEs),
+		// and whether this provider may write there. Reads DNS; writes nothing.
+		//oapi:summary Check where validation records for names would land
+		{pattern: "POST /api/certs/dns-providers/{id}/check", cap: caps.DNSView, scope: scopeAny, h: s.handleCheckDNSProvider,
+			req: dnsCheckRequest{}, resp: []dnsCheck(nil), ts: "checkDNSProvider"},
 
 		// A delivery keeps certificate material current inside a named volume on a host,
 		// where a container mounts it read-only. Private keys land 0600; the trust bundle

@@ -14,11 +14,13 @@ import { EmptyState } from '@mnshahawy/daffa-console-ui'
 import { StatusPill } from '@mnshahawy/daffa-console-ui'
 import { DataTable, Switch, defineColumns } from '@mnshahawy/daffa-console-ui'
 import FleetDeliveries from '@/components/FleetDeliveries.vue'
+import AcmeIssuers from '@/components/AcmeIssuers.vue'
+import DnsProviders from '@/components/DnsProviders.vue'
 
 // The GLOBAL half of the certificate machinery: CA roots (rotation touches every
-// cluster), backup encryption keys (no env dimension at all), and fleet deliveries
-// (cross-cluster by definition). The certificates the roots sign live on the
-// cluster-scoped Certificates page.
+// cluster), ACME accounts and the DNS credentials they validate with, backup encryption
+// keys (no env dimension at all), and fleet deliveries (cross-cluster by definition). The
+// certificates themselves live on the cluster-scoped Certificates page.
 
 const session = useSession()
 const qc = useQueryClient()
@@ -395,6 +397,10 @@ async function onRemoveKey(k: EncryptionKey) {
         </template>
       </DataTable>
     </section>
+
+    <!-- ── public CAs over ACME, and the DNS they validate through ─────────── -->
+    <AcmeIssuers />
+    <DnsProviders v-if="session.canAnywhere(Cap.DnsprovidersView)" />
 
     <!-- ── encryption keys ─────────────────────────────────────────────────── -->
     <section v-if="session.canAnywhere(Cap.KeysView)">

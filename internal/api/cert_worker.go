@@ -96,6 +96,12 @@ func (s *Server) sweepCertificates(ctx context.Context) {
 	now := time.Now()
 
 	for _, c := range list {
+		if c.ACME() {
+			// When an ACME certificate renews is the CA's call (its renewal window), not a
+			// fixed number of days; failure escalation happens in the order itself.
+			s.sweepACME(ctx, c, now)
+			continue
+		}
 		window := time.Duration(c.RenewBeforeDays) * 24 * time.Hour
 		left := c.NotAfter.Sub(now)
 		if left > window {

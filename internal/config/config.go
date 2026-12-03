@@ -55,6 +55,12 @@ type Config struct {
 	// these extend the set. The installer populates them for the stack it writes.
 	SystemNetworks []string
 	SystemVolumes  []string
+
+	// ACMEResolvers are the DNS servers (host:port) Daffa asks while validating ACME
+	// certificates — following _acme-challenge CNAMEs and checking that a record has
+	// propagated — instead of the system's. For split-horizon DNS, where the box's own
+	// resolver answers for an internal view of the zone and would never see the public record.
+	ACMEResolvers []string
 }
 
 // Identity providers are NOT configured here. They live in the database — there may be
@@ -80,6 +86,8 @@ func Load() (*Config, error) {
 
 		SystemNetworks: envList("DAFFA_SYSTEM_NETWORKS"),
 		SystemVolumes:  envList("DAFFA_SYSTEM_VOLUMES"),
+
+		ACMEResolvers: envList("DAFFA_ACME_RESOLVERS"),
 	}
 
 	if c.DBURL == "" {

@@ -243,6 +243,7 @@ Everything is environment variables; nothing is baked in.
 | `DAFFA_LOCAL_AUTH` | `true` | Allow username/password sign-in |
 | `DAFFA_SYSTEM_NETWORKS` | — | Comma-separated networks marked `system` (refused for removal), on top of bridge/host/none |
 | `DAFFA_SYSTEM_VOLUMES` | — | Comma-separated volumes marked `system` (refused for removal) |
+| `DAFFA_ACME_RESOLVERS` | system resolvers | Comma-separated `host:port` DNS servers for ACME validation lookups — for split-horizon DNS |
 
 ### Using an existing PostgreSQL
 

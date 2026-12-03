@@ -643,6 +643,11 @@ func (s *Server) deliveryFiles(ctx context.Context, d *store.CertDelivery) (map[
 		if c.EnvID != "" && c.EnvID != d.EnvID {
 			return nil, "", fmt.Errorf("the certificate %q belongs to another environment", c.Name)
 		}
+		// An ACME certificate whose first order has not completed has nothing to deliver
+		// yet. The delivery waits (status error, saying why); issuance resyncs it.
+		if c.Pending() {
+			return nil, "", fmt.Errorf("the certificate %q has not been issued yet", c.Name)
+		}
 		key, err := s.sealer.Open(c.KeyEnc)
 		if err != nil {
 			return nil, "", errors.New("could not decrypt a certificate's key (was the master key replaced?)")

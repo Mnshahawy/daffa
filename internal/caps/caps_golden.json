@@ -64,6 +64,16 @@
     "bit": 0,
     "scope": "env"
   },
+  "dnsproviders.edit": {
+    "ns": "certs",
+    "bit": 7,
+    "scope": "global"
+  },
+  "dnsproviders.view": {
+    "ns": "certs",
+    "bit": 6,
+    "scope": "env"
+  },
   "fleet.edit": {
     "ns": "certs",
     "bit": 5,

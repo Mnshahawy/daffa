@@ -601,6 +601,19 @@ type certView struct {
 	LastError       string    `json:"last_error,omitempty"`
 	InUse           int       `json:"in_use"`    // deliveries carrying it
 	Protected       bool      `json:"protected"` // part of the deployment; delete refused
+
+	// ACME. Pending: never issued yet (no key, nothing to deliver). Ordering: an order is
+	// running right now.
+	IssuerID        string     `json:"issuer_id,omitempty"`
+	IssuerName      string     `json:"issuer_name,omitempty"`
+	DNSProviderID   string     `json:"dns_provider_id,omitempty"`
+	DNSProviderName string     `json:"dns_provider_name,omitempty"`
+	ReuseKey        bool       `json:"reuse_key,omitempty"`
+	Pending         bool       `json:"pending,omitempty"`
+	Ordering        bool       `json:"ordering,omitempty"`
+	RenewAt         *time.Time `json:"renew_at,omitempty"`
+	RetryAt         *time.Time `json:"retry_at,omitempty"`
+	Failures        int        `json:"failures,omitempty"`
 }
 
 func (s *Server) viewCert(ctx context.Context, c *store.Certificate, caName string, inUse int) certView {
@@ -614,6 +627,26 @@ func (s *Server) viewCert(ctx context.Context, c *store.Certificate, caName stri
 	}
 	if c.EnvID != "" {
 		v.EnvName = s.envName(ctx, c.EnvID)
+	}
+	if c.ACME() {
+		v.IssuerID, v.DNSProviderID, v.ReuseKey = c.IssuerID, c.DNSProviderID, c.ReuseKey
+		if a, err := s.store.ACMEIssuerByID(ctx, c.IssuerID); err == nil {
+			v.IssuerName = a.Name
+		}
+		if p, err := s.store.DNSProviderByID(ctx, c.DNSProviderID); err == nil {
+			v.DNSProviderName = p.Name
+		}
+		v.Pending = c.Pending()
+		v.Ordering = s.acmeBusy.running(c.ID)
+		v.Failures = c.Failures
+		if !c.RenewAt.IsZero() {
+			t := c.RenewAt
+			v.RenewAt = &t
+		}
+		if c.RetryAt.After(time.Now()) {
+			t := c.RetryAt
+			v.RetryAt = &t
+		}
 	}
 	return v
 }
@@ -657,6 +690,11 @@ type certRequest struct {
 	CertPEM  string `json:"cert_pem"`
 	ChainPEM string `json:"chain_pem"`
 	KeyPEM   string `json:"key_pem"`
+
+	// ACME mode: issued by a public CA through an ACME account, validated over DNS.
+	IssuerID      string `json:"issuer_id"`
+	DNSProviderID string `json:"dns_provider_id"`
+	ReuseKey      *bool  `json:"reuse_key"`
 }
 
 func (s *Server) handleCreateCertificate(w http.ResponseWriter, r *http.Request) {
@@ -683,7 +721,33 @@ func (s *Server) handleCreateCertificate(w http.ResponseWriter, r *http.Request)
 		c.EnvID = req.EnvID
 	}
 
-	if strings.TrimSpace(req.CertPEM) != "" {
+	acme := req.IssuerID != ""
+	if acme {
+		// ACME: the row is created now, as a request; the certificate arrives when the CA
+		// has validated the names, which takes minutes. Nothing about it is delivered until
+		// then.
+		_, _, sans, code, err := s.acmeCertSettings(r.Context(), req.IssuerID, req.DNSProviderID, req.SANs)
+		if code != "" {
+			httpx.Fail(w, r, http.StatusBadRequest, code, err.Error())
+			return
+		}
+		if err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+		algo := certs.KeyAlgo(req.KeyAlgo)
+		if algo == "" {
+			algo = certs.ECDSAP256
+		}
+		if _, err := certs.GenerateKey(algo); err != nil {
+			httpx.Fail(w, r, http.StatusBadRequest, "bad_key_algo", err.Error())
+			return
+		}
+		c.IssuerID, c.DNSProviderID, c.Challenge = req.IssuerID, req.DNSProviderID, "dns-01"
+		c.SANs, c.KeyAlgo, c.Usages = strings.Join(sans, " "), string(algo), "server"
+		c.ReuseKey = req.ReuseKey != nil && *req.ReuseKey
+		c.Status = "pending"
+	} else if strings.TrimSpace(req.CertPEM) != "" {
 		// Upload: tracked, delivered, alerted on — but only its owner can renew it.
 		if err := certs.ValidateLeafUpload(req.CertPEM, req.ChainPEM, req.KeyPEM); err != nil {
 			httpx.Fail(w, r, http.StatusBadRequest, "bad_certificate", err.Error())
@@ -780,8 +844,11 @@ func (s *Server) handleCreateCertificate(w http.ResponseWriter, r *http.Request)
 	s.audit(r.Context(), store.AuditEntry{
 		EnvID:  c.EnvID,
 		Action: "cert.create", Target: c.Name, Outcome: "ok",
-		Detail: store.AuditDetail(map[string]any{"sans": c.SANs, "usages": c.Usages, "issued": c.Issued()}),
+		Detail: store.AuditDetail(map[string]any{"sans": c.SANs, "usages": c.Usages, "issued": c.Issued(), "acme": acme}),
 	})
+	if acme {
+		s.startACMEOrder(r.Context(), c.ID, false)
+	}
 	httpx.JSON(w, http.StatusOK, s.viewCert(r.Context(), c, "", 0))
 }
 
@@ -824,6 +891,10 @@ func (s *Server) handleUpdateCertificate(w http.ResponseWriter, r *http.Request)
 	if req.EnvID != "" && req.EnvID != c.EnvID {
 		httpx.Fail(w, r, http.StatusBadRequest, "immutable_env",
 			"A certificate's environment is fixed at creation. Create a new certificate in the other environment instead.")
+		return
+	}
+	if c.ACME() {
+		s.updateACMECertificate(w, r, c, req)
 		return
 	}
 	if req.RenewBeforeDays > 0 {
@@ -949,6 +1020,18 @@ func (s *Server) handleRenewCertificate(w http.ResponseWriter, r *http.Request) 
 	var req certRenewRequest
 	if err := httpx.Decode(w, r, &req); err != nil {
 		httpx.BadRequest(w, r, err.Error())
+		return
+	}
+	if c.ACME() {
+		// An order takes minutes: start it and answer now. A manual renewal skips any
+		// backoff — the person pressing the button has presumably fixed something.
+		if !s.startACMEOrder(r.Context(), c.ID, req.RotateKey) {
+			httpx.Fail(w, r, http.StatusConflict, "order_running", "An order for this certificate is already running.")
+			return
+		}
+		s.audit(r.Context(), store.AuditEntry{EnvID: c.EnvID, Action: "cert.renew", Target: c.Name, Outcome: "started",
+			Detail: store.AuditDetail(map[string]any{"acme": true, "rotate_key": req.RotateKey})})
+		httpx.JSON(w, http.StatusAccepted, s.viewCert(r.Context(), c, "", 0))
 		return
 	}
 
@@ -1190,4 +1273,70 @@ func (s *Server) handleDeleteKey(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r.Context(), store.AuditEntry{Action: "key.delete", Target: k.Name, Outcome: "ok"})
 	httpx.JSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// updateACMECertificate edits an ACME certificate: its names (which orders a new
+// certificate — the current one stays in place until the new one arrives), its DNS
+// provider, and whether it keeps its key across renewals.
+func (s *Server) updateACMECertificate(w http.ResponseWriter, r *http.Request, c *store.Certificate, req certRequest) {
+	if strings.TrimSpace(req.CertPEM) != "" {
+		httpx.Fail(w, r, http.StatusBadRequest, "issued_certificate",
+			"This certificate is issued over ACME — renew it instead of uploading over it.")
+		return
+	}
+	if len(req.Usages) > 0 {
+		if u, err := certs.NormalizeUsages(req.Usages); err != nil || u != "server" {
+			httpx.Fail(w, r, http.StatusBadRequest, "bad_usages", "Public CAs issue server certificates only.")
+			return
+		}
+	}
+	providerID := c.DNSProviderID
+	if req.DNSProviderID != "" {
+		providerID = req.DNSProviderID
+	}
+	sans := req.SANs
+	if len(sans) == 0 {
+		sans = strings.Fields(c.SANs)
+	}
+	_, _, normalized, code, err := s.acmeCertSettings(r.Context(), c.IssuerID, providerID, sans)
+	if code != "" {
+		httpx.Fail(w, r, http.StatusBadRequest, code, err.Error())
+		return
+	}
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	detail := map[string]any{}
+	reorder := false
+	if joined := strings.Join(normalized, " "); joined != c.SANs {
+		c.SANs = joined
+		detail["sans"] = joined
+		reorder = true
+	}
+	if providerID != c.DNSProviderID {
+		c.DNSProviderID = providerID
+		detail["dns_provider_id"] = providerID
+		if c.Status == "error" {
+			// The likely fix for the failure: try again on the next sweep, not after backoff.
+			c.RetryAt = time.Time{}
+		}
+	}
+	if req.ReuseKey != nil && *req.ReuseKey != c.ReuseKey {
+		c.ReuseKey = *req.ReuseKey
+		detail["reuse_key"] = c.ReuseKey
+	}
+	if reorder {
+		c.RetryAt, c.Failures = time.Time{}, 0
+	}
+	if err := s.store.UpdateCertificate(r.Context(), c); err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	s.audit(r.Context(), store.AuditEntry{EnvID: c.EnvID, Action: "cert.update", Target: c.Name, Outcome: "ok",
+		Detail: store.AuditDetail(detail)})
+	if reorder {
+		s.startACMEOrder(r.Context(), c.ID, false)
+	}
+	httpx.JSON(w, http.StatusOK, s.viewCert(r.Context(), c, "", 0))
 }

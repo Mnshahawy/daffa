@@ -1049,10 +1049,20 @@ export interface Certificate {
   not_after: string
   validity_days: number
   renew_before_days: number
-  status: 'ok' | 'error'
+  status: 'ok' | 'error' | 'pending'
   last_error?: string
   in_use: number
   protected: boolean
+  issuer_id?: string
+  issuer_name?: string
+  dns_provider_id?: string
+  dns_provider_name?: string
+  reuse_key?: boolean
+  pending?: boolean
+  ordering?: boolean
+  renew_at?: string
+  retry_at?: string
+  failures?: number
 }
 
 export interface CertRequest {
@@ -1067,10 +1077,110 @@ export interface CertRequest {
   cert_pem?: string
   chain_pem?: string
   key_pem?: string
+  issuer_id?: string
+  dns_provider_id?: string
+  reuse_key?: boolean | null
 }
 
 export interface CertRenewRequest {
   rotate_key?: boolean
+}
+
+export interface AcmePreset {
+  id: string
+  label: string
+  url: string
+  eab: boolean
+  staging: boolean
+  help?: string
+}
+
+export interface AcmeOptions {
+  issuers: AcmeOption[]
+  providers: AcmeOption[]
+}
+
+export interface AcmeOption {
+  id: string
+  name: string
+}
+
+export interface AcmeProbeRequest {
+  url?: string
+}
+
+export interface AcmeDirectory {
+  url: string
+  terms_of_service?: string
+  website?: string
+  caa_identities?: string[]
+  eab_required: boolean
+  profiles?: Record<string, string>
+  renewal_info: boolean
+}
+
+export interface AcmeIssuer {
+  id: string
+  name: string
+  directory_url: string
+  email?: string
+  account_uri: string
+  profile?: string
+  in_use: number
+  created_at: string
+}
+
+export interface AcmeIssuerRequest {
+  name?: string
+  directory_url?: string
+  email?: string
+  eab_kid?: string
+  eab_hmac?: string
+  agree_tos?: boolean
+  profile?: string
+}
+
+export interface DnsProvider {
+  id: string
+  name: string
+  kind: string
+  config: Record<string, string>
+  secrets_set: string[]
+  zones: string[]
+  in_use: number
+  created_at: string
+}
+
+export interface DnsProviderKind {
+  kind: string
+  label: string
+  fields: DnsProviderField[]
+}
+
+export interface DnsProviderField {
+  key: string
+  label: string
+  secret: boolean
+  required: boolean
+  help?: string
+}
+
+export interface DnsProviderRequest {
+  name?: string
+  kind?: string
+  config?: Record<string, string>
+  secrets?: Record<string, string>
+  zones?: string[]
+}
+
+export interface DnsCheckRequest {
+  names?: string[]
+}
+
+export interface DnsCheck {
+  name: string
+  record: string
+  allowed: boolean
 }
 
 export interface CertDelivery {
@@ -1748,6 +1858,26 @@ export const daffa = {
   createCert: (body: CertRequest) => api.post<Certificate>('/api/certs', body),
   updateCert: (id: string, body: CertRequest) => api.put<Certificate>(`/api/certs/${id}`, body),
   deleteCert: (id: string) => api.del<Record<string, string>>(`/api/certs/${id}`),
+  acmePresets: (opts: GetOptions = {}) => api.get<AcmePreset[]>('/api/certs/acme/presets', opts),
+  acmeOptions: (opts: GetOptions = {}) => api.get<AcmeOptions>('/api/certs/acme/options', opts),
+  probeACME: (body: AcmeProbeRequest) => api.post<AcmeDirectory>('/api/certs/acme/probe', body),
+  acmeIssuers: (opts: GetOptions = {}) => api.get<AcmeIssuer[]>('/api/certs/acme/issuers', opts),
+  createACMEIssuer: (body: AcmeIssuerRequest) =>
+    api.post<AcmeIssuer>('/api/certs/acme/issuers', body),
+  updateACMEIssuer: (id: string, body: AcmeIssuerRequest) =>
+    api.put<AcmeIssuer>(`/api/certs/acme/issuers/${id}`, body),
+  deleteACMEIssuer: (id: string) => api.del<Record<string, string>>(`/api/certs/acme/issuers/${id}`),
+  dnsProviders: (opts: GetOptions = {}) => api.get<DnsProvider[]>('/api/certs/dns-providers', opts),
+  dnsProviderKinds: (opts: GetOptions = {}) =>
+    api.get<DnsProviderKind[]>('/api/certs/dns-providers/kinds', opts),
+  createDNSProvider: (body: DnsProviderRequest) =>
+    api.post<DnsProvider>('/api/certs/dns-providers', body),
+  updateDNSProvider: (id: string, body: DnsProviderRequest) =>
+    api.put<DnsProvider>(`/api/certs/dns-providers/${id}`, body),
+  deleteDNSProvider: (id: string) =>
+    api.del<Record<string, string>>(`/api/certs/dns-providers/${id}`),
+  checkDNSProvider: (id: string, body: DnsCheckRequest) =>
+    api.post<DnsCheck[]>(`/api/certs/dns-providers/${id}/check`, body),
   certDeliveries: (opts: GetOptions = {}) => api.get<CertDelivery[]>('/api/certs/deliveries', opts),
   createCertDelivery: (body: CertDeliveryRequest) =>
     api.post<CertDelivery>('/api/certs/deliveries', body),

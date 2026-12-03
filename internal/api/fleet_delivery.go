@@ -573,6 +573,11 @@ func (s *Server) fleetDeliveryFiles(ctx context.Context, d *store.FleetDelivery)
 				return nil, "", fmt.Errorf("two certificates in %s are both named %q", displaySubdir(g.Subdir), c.Name)
 			}
 			byFilename[c.Name] = true
+			// An ACME certificate whose first order has not completed has nothing to deliver
+			// yet. The delivery waits (status error, saying why); issuance resyncs it.
+			if c.Pending() {
+				return nil, "", fmt.Errorf("the certificate %q has not been issued yet", c.Name)
+			}
 			key, err := s.sealer.Open(c.KeyEnc)
 			if err != nil {
 				return nil, "", errors.New("could not decrypt a certificate's key (was the master key replaced?)")

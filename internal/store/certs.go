@@ -197,23 +197,51 @@ type Certificate struct {
 	CreatedBy string
 	// Protected marks the deployment's own edge certificate; deletion is refused while set.
 	Protected bool
+
+	// IssuerID names the ACME account that issues and renews this certificate. Exactly one
+	// of CAID and IssuerID is set for a certificate Daffa renews; neither, for an upload.
+	IssuerID      string
+	DNSProviderID string
+	Challenge     string // dns-01; empty unless IssuerID is set
+	// ReuseKey keeps the private key across ACME renewals. Off by default — a fresh key per
+	// certificate is the better hygiene — and on for consumers that pin the key itself
+	// (a DANE TLSA "3 1 1" record, HPKP-style pinning in a client).
+	ReuseKey bool
+	// RenewAt is when the next ACME renewal is due: a random point inside the CA's suggested
+	// renewal window (RFC 9773), or a third of the lifetime before expiry when the CA offers
+	// none. RenewCheckedAt is when the CA was last asked, since a CA may pull the window
+	// forward (ahead of a mass revocation, say). RetryAt and Failures are the backoff after a
+	// failed attempt.
+	RenewAt        time.Time
+	RenewCheckedAt time.Time
+	RetryAt        time.Time
+	Failures       int
 }
 
 // Issued reports whether Daffa can renew this certificate itself.
-func (c *Certificate) Issued() bool { return c.CAID != "" }
+func (c *Certificate) Issued() bool { return c.CAID != "" || c.IssuerID != "" }
+
+// ACME reports whether an ACME CA, rather than one of Daffa's own, issues this certificate.
+func (c *Certificate) ACME() bool { return c.IssuerID != "" }
+
+// Pending reports a certificate that exists as a request but has not been issued yet — the
+// first ACME order has not completed. It has no key and nothing to deliver.
+func (c *Certificate) Pending() bool { return c.CertPEM == "" }
 
 const certCols = `id, name, env_id, ca_id, sans, key_algo, cert_pem, chain_pem, key_enc,
     not_before, not_after, validity_days, renew_before_days, status, last_error,
-    created_at, created_by, protected, usages`
+    created_at, created_by, protected, usages, issuer_id, dns_provider_id, challenge,
+    reuse_key, renew_at, renew_checked_at, retry_at, failures`
 
 func scanCert(sc interface{ Scan(...any) error }) (*Certificate, error) {
 	var c Certificate
-	var envID, caID, createdBy sql.NullString
+	var envID, caID, createdBy, issuerID, dnsID, renewAt, renewChecked, retryAt sql.NullString
 	var notBefore, notAfter, createdAt string
-	var protected int
+	var protected, reuseKey int
 	err := sc.Scan(&c.ID, &c.Name, &envID, &caID, &c.SANs, &c.KeyAlgo, &c.CertPEM, &c.ChainPEM,
 		&c.KeyEnc, &notBefore, &notAfter, &c.ValidityDays, &c.RenewBeforeDays,
-		&c.Status, &c.LastError, &createdAt, &createdBy, &protected, &c.Usages)
+		&c.Status, &c.LastError, &createdAt, &createdBy, &protected, &c.Usages,
+		&issuerID, &dnsID, &c.Challenge, &reuseKey, &renewAt, &renewChecked, &retryAt, &c.Failures)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -227,6 +255,18 @@ func scanCert(sc interface{ Scan(...any) error }) (*Certificate, error) {
 	c.CreatedAt = parseTS(createdAt)
 	c.CreatedBy = createdBy.String
 	c.Protected = protected != 0
+	c.IssuerID = issuerID.String
+	c.DNSProviderID = dnsID.String
+	c.ReuseKey = reuseKey != 0
+	if renewAt.Valid {
+		c.RenewAt = parseTS(renewAt.String)
+	}
+	if renewChecked.Valid {
+		c.RenewCheckedAt = parseTS(renewChecked.String)
+	}
+	if retryAt.Valid {
+		c.RetryAt = parseTS(retryAt.String)
+	}
 	return &c, nil
 }
 
@@ -245,10 +285,12 @@ func (s *Store) CreateCertificate(ctx context.Context, c *Certificate) error {
 	}
 	c.CreatedAt = now()
 	_, err := s.exec(ctx, `INSERT INTO certificates (`+certCols+`)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.Name, nullStr(c.EnvID), nullStr(c.CAID), c.SANs, c.KeyAlgo, c.CertPEM, c.ChainPEM, c.KeyEnc,
 		ts(c.NotBefore), ts(c.NotAfter), c.ValidityDays, c.RenewBeforeDays,
-		c.Status, c.LastError, ts(c.CreatedAt), nullStr(c.CreatedBy), boolInt(c.Protected), c.Usages)
+		c.Status, c.LastError, ts(c.CreatedAt), nullStr(c.CreatedBy), boolInt(c.Protected), c.Usages,
+		nullStr(c.IssuerID), nullStr(c.DNSProviderID), c.Challenge, boolInt(c.ReuseKey),
+		nullTS(c.RenewAt), nullTS(c.RenewCheckedAt), nullTS(c.RetryAt), c.Failures)
 	if err != nil {
 		return fmt.Errorf("store: creating certificate: %w", err)
 	}
@@ -321,10 +363,14 @@ func (s *Store) CertificatesByCA(ctx context.Context, caID string) ([]*Certifica
 func (s *Store) UpdateCertificate(ctx context.Context, c *Certificate) error {
 	_, err := s.exec(ctx, `UPDATE certificates SET name = ?, ca_id = ?, sans = ?, key_algo = ?,
         cert_pem = ?, chain_pem = ?, key_enc = ?, not_before = ?, not_after = ?,
-        validity_days = ?, renew_before_days = ?, status = ?, last_error = ?, usages = ? WHERE id = ?`,
+        validity_days = ?, renew_before_days = ?, status = ?, last_error = ?, usages = ?,
+        dns_provider_id = ?, reuse_key = ?, renew_at = ?, renew_checked_at = ?, retry_at = ?,
+        failures = ? WHERE id = ?`,
 		c.Name, nullStr(c.CAID), c.SANs, c.KeyAlgo, c.CertPEM, c.ChainPEM, c.KeyEnc,
 		ts(c.NotBefore), ts(c.NotAfter), c.ValidityDays, c.RenewBeforeDays,
-		c.Status, c.LastError, c.Usages, c.ID)
+		c.Status, c.LastError, c.Usages,
+		nullStr(c.DNSProviderID), boolInt(c.ReuseKey), nullTS(c.RenewAt), nullTS(c.RenewCheckedAt),
+		nullTS(c.RetryAt), c.Failures, c.ID)
 	return err
 }
 

@@ -123,6 +123,10 @@ export const Cap = {
   FleetView: { ns: Ns.Certs, bit: 16 },
   /** Create and edit fleet deliveries, which compose certificates and trust from any environment into one volume. Cross-environment key material moves on this bit, so it is fleet-wide. */
   FleetEdit: { ns: Ns.Certs, bit: 32 },
+  /** See DNS providers — their names, kinds and the zones they may write. Never a token or secret. */
+  DnsprovidersView: { ns: Ns.Certs, bit: 64 },
+  /** Add DNS providers and change their credentials and zones. Daffa writes DNS records with these, so this is the power to change what those zones say. Fleet-wide. */
+  DnsprovidersEdit: { ns: Ns.Certs, bit: 128 },
   /** See keyrings, their version timeline and their deliveries — names, states, ages, sync status. Never key material. */
   KeyringsView: { ns: Ns.Keyrings, bit: 1 },
   /** Create, rotate and retire keyrings, and deliver them to hosts. Retiring a version makes data encrypted under it unreadable to every consumer. */

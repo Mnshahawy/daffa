@@ -284,7 +284,7 @@ export const settingsGroups: { title: string; items: SettingsTab[] }[] = [
       {
         name: 'settings-certificates',
         label: 'Authorities',
-        hint: 'Internal CA roots, rotation, encryption keys, and fleet deliveries',
+        hint: 'Internal CA roots, ACME issuers, DNS providers, encryption keys, fleet deliveries',
         cap: Cap.CertsView,
         icon: 'shield',
       },

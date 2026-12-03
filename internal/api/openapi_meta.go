@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/Mnshahawy/daffa/internal/acmex"
 	"github.com/Mnshahawy/daffa/internal/dockerx"
 	"github.com/Mnshahawy/daffa/internal/stacks"
 	"github.com/Mnshahawy/daffa/internal/store"
@@ -102,12 +103,23 @@ var tsNames = map[reflect.Type]string{
 	reflect.TypeOf(dockerx.Info{}):              "DockerInfo",
 	// Certificates & encryption keys, keyrings, backups, credential stores: the wire
 	// names the handwritten client already gave these views.
-	reflect.TypeOf(caView{}):                    "CertAuthority",
-	reflect.TypeOf(certView{}):                  "Certificate",
-	reflect.TypeOf(deliveryView{}):              "CertDelivery",
-	reflect.TypeOf(fleetDeliveryView{}):         "FleetDelivery",
-	reflect.TypeOf(fleetGroupView{}):            "FleetGroup",
-	reflect.TypeOf(fleetCertView{}):             "FleetCert",
+	reflect.TypeOf(caView{}):            "CertAuthority",
+	reflect.TypeOf(certView{}):          "Certificate",
+	reflect.TypeOf(deliveryView{}):      "CertDelivery",
+	reflect.TypeOf(fleetDeliveryView{}): "FleetDelivery",
+	reflect.TypeOf(fleetGroupView{}):    "FleetGroup",
+	reflect.TypeOf(fleetCertView{}):     "FleetCert",
+	// ACME and DNS providers. The acmex types are prefixed: bare "Directory" or "Kind" in
+	// the generated client would say nothing about what they are.
+	reflect.TypeOf(acmex.Preset{}):              "AcmePreset",
+	reflect.TypeOf(acmex.Directory{}):           "AcmeDirectory",
+	reflect.TypeOf(acmex.Kind{}):                "DnsProviderKind",
+	reflect.TypeOf(acmex.Field{}):               "DnsProviderField",
+	reflect.TypeOf(acmeIssuerView{}):            "AcmeIssuer",
+	reflect.TypeOf(acmeOptionsView{}):           "AcmeOptions",
+	reflect.TypeOf(acmeOption{}):                "AcmeOption",
+	reflect.TypeOf(dnsProviderView{}):           "DnsProvider",
+	reflect.TypeOf(dnsCheck{}):                  "DnsCheck",
 	reflect.TypeOf(keyView{}):                   "EncryptionKey",
 	reflect.TypeOf(createdKeyResponse{}):        "CreatedKey",
 	reflect.TypeOf(keyringView{}):               "Keyring",

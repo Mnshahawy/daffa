@@ -25,8 +25,16 @@ func fleetWorld(t *testing.T, s *Store) (prod, staging *Environment, prodCA, sta
 		SANs: "fleet-agent", CertPEM: "PEM-PROD-LEAF", KeyEnc: "sealed", Usages: "client"}
 	stagingLeaf = &Certificate{Name: "fleet-agent", EnvID: staging.ID, CAID: stagingCA.ID,
 		SANs: "fleet-agent", CertPEM: "PEM-STAGING-LEAF", KeyEnc: "sealed", Usages: "client"}
+	// Raw INSERTs over the columns 0014 already had, not CreateCertificate: the migration
+	// test builds this world on a 0014 schema, and the store's writer targets the newest one.
 	for _, c := range []*Certificate{prodLeaf, stagingLeaf} {
-		if err := s.CreateCertificate(ctx, c); err != nil {
+		c.ID = "crt_" + NewID()
+		if _, err := s.exec(ctx, `INSERT INTO certificates (id, name, env_id, ca_id, sans, key_algo,
+            cert_pem, chain_pem, key_enc, not_before, not_after, validity_days, renew_before_days,
+            status, last_error, created_at, usages)
+            VALUES (?, ?, ?, ?, ?, '', ?, '', ?, ?, ?, 0, 30, 'ok', '', ?, ?)`,
+			c.ID, c.Name, c.EnvID, c.CAID, c.SANs, c.CertPEM, c.KeyEnc,
+			ts(now()), ts(now()), ts(now()), c.Usages); err != nil {
 			t.Fatal(err)
 		}
 	}

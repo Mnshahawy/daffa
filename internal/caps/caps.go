@@ -174,6 +174,8 @@ var (
 	KeysEdit  = Cap{NSCerts, 1 << 3}
 	FleetView = Cap{NSCerts, 1 << 4}
 	FleetEdit = Cap{NSCerts, 1 << 5}
+	DNSView   = Cap{NSCerts, 1 << 6}
+	DNSEdit   = Cap{NSCerts, 1 << 7}
 
 	// ── keyrings ────────────────────────────────────────────────────────────────
 	KeyringsView = Cap{NSKeyrings, 1 << 0}
@@ -398,6 +400,14 @@ var All = []Def{
 	// names and sync state only, never material.
 	{FleetView, "fleet.view", "fleet", ModeView, ScopeEnv, "See fleet deliveries — which certificates and roots they carry, where they land, and their sync status. Never a private key."},
 	{FleetEdit, "fleet.edit", "fleet", ModeEdit, ScopeGlobal, "Create and edit fleet deliveries, which compose certificates and trust from any environment into one volume. Cross-environment key material moves on this bit, so it is fleet-wide."},
+
+	// DNS providers are credentials that write DNS records — today only ACME's validation
+	// records, in the zones each provider declares. Their own bits, not certs.edit: the power
+	// to change DNS is distinct from the power to mint certificates, and on a zone that also
+	// carries MX or A records it is the larger one. The credential-store split again: VIEW is
+	// env-grantable and secret-free, EDIT is global-only.
+	{DNSView, "dnsproviders.view", "dnsproviders", ModeView, ScopeEnv, "See DNS providers — their names, kinds and the zones they may write. Never a token or secret."},
+	{DNSEdit, "dnsproviders.edit", "dnsproviders", ModeEdit, ScopeGlobal, "Add DNS providers and change their credentials and zones. Daffa writes DNS records with these, so this is the power to change what those zones say. Fleet-wide."},
 
 	// ── keyrings ────────────────────────────────────────────────────────────────
 	//

@@ -1011,3 +1011,93 @@ func TestMigrate0021Webhooks(t *testing.T) {
 		t.Errorf("WebhookInUse = %d, want 1", n)
 	}
 }
+
+// 0023 on a populated 0022 database: an existing certificate reads back with the ACME columns
+// at their inert defaults (not ACME, not pending, no schedule), the DNS-provider bits are
+// granted alongside the certs bits they follow — and only to roles that had those — and the
+// new tables accept rows that reference them.
+func TestMigrate0023ACME(t *testing.T) {
+	ctx := context.Background()
+	url := "sqlite://" + filepath.Join(t.TempDir(), "test.db")
+
+	stopAfter = "0022_monitor_actions"
+	defer func() { stopAfter = "" }()
+
+	s, err := Open(ctx, url)
+	if err != nil {
+		t.Fatalf("open at 0022: %v", err)
+	}
+	defer s.Close()
+
+	for _, q := range []string{
+		`INSERT INTO cert_authorities (id, name, subject, cert_pem, key_enc, key_algo, not_before, not_after, status, warn_days, created_at)
+		 VALUES ('ca_1', 'internal', 'CN=internal', 'PEM', 'sealed', 'ecdsa-p256', '2026-01-01T00:00:00Z', '2036-01-01T00:00:00Z', 'active', 180, '2026-01-01T00:00:00Z')`,
+		`INSERT INTO certificates (id, name, ca_id, sans, key_algo, cert_pem, chain_pem, key_enc, not_before, not_after,
+		   validity_days, renew_before_days, status, last_error, created_at, usages)
+		 VALUES ('crt_1', 'web', 'ca_1', 'web.example.com', 'ecdsa-p256', 'PEM', '', 'sealed', '2026-01-01T00:00:00Z',
+		   '2027-01-01T00:00:00Z', 365, 30, 'ok', '', '2026-01-01T00:00:00Z', 'server')`,
+		`INSERT INTO roles (id, name, description, is_admin, builtin, created_at) VALUES
+		 ('role_certview', 'CertViewer', '', 0, 0, '2026-01-01T00:00:00Z'),
+		 ('role_certedit', 'CertEditor', '', 0, 0, '2026-01-01T00:00:00Z'),
+		 ('role_fleet', 'FleetOnly', '', 0, 0, '2026-01-01T00:00:00Z')`,
+		`INSERT INTO role_caps (role_id, ns, mask) VALUES
+		 ('role_certview', 'certs', 1), ('role_certedit', 'certs', 3), ('role_fleet', 'certs', 16)`,
+	} {
+		if _, err := s.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stopAfter = ""
+	if err := s.migrate(ctx); err != nil {
+		t.Fatalf("migrating to 0023: %v", err)
+	}
+
+	c, err := s.CertificateByID(ctx, "crt_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ACME() || c.Pending() || !c.Issued() || c.ReuseKey || !c.RenewAt.IsZero() || c.Failures != 0 {
+		t.Errorf("an existing certificate after 0023: %+v", c)
+	}
+
+	for role, want := range map[string]int{"role_certview": 1 | 64, "role_certedit": 3 | 64 | 128, "role_fleet": 16} {
+		var mask int
+		if err := s.db.QueryRowContext(ctx, `SELECT mask FROM role_caps WHERE role_id = ? AND ns = 'certs'`, role).Scan(&mask); err != nil {
+			t.Fatal(err)
+		}
+		if mask != want {
+			t.Errorf("%s: certs mask %d, want %d", role, mask, want)
+		}
+	}
+
+	p := &DNSProvider{Name: "cf", Kind: "cloudflare", Zones: "example.com"}
+	if err := s.CreateDNSProvider(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	a := &ACMEIssuer{Name: "le", DirectoryURL: "https://ca.test/dir", AccountURI: "https://ca.test/acct/1", AccountKeyEnc: "sealed"}
+	if err := s.CreateACMEIssuer(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	leaf := &Certificate{Name: "mail", IssuerID: a.ID, DNSProviderID: p.ID, Challenge: "dns-01",
+		SANs: "mx.example.com", KeyAlgo: "ecdsa-p256", Status: "pending", ReuseKey: true}
+	if err := s.CreateCertificate(ctx, leaf); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.CertificateByID(ctx, leaf.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.ACME() || !got.Pending() || !got.ReuseKey || got.DNSProviderID != p.ID {
+		t.Errorf("an ACME certificate round-trip: %+v", got)
+	}
+	if n, _ := s.ACMEIssuerInUse(ctx, a.ID); n != 1 {
+		t.Errorf("issuer in use = %d", n)
+	}
+	if n, _ := s.DNSProviderInUse(ctx, p.ID); n != 1 {
+		t.Errorf("provider in use = %d", n)
+	}
+	if list, _ := s.ACMECertificates(ctx); len(list) != 1 || list[0].ID != leaf.ID {
+		t.Errorf("ACMECertificates = %v", list)
+	}
+}

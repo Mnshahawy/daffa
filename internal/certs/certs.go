@@ -694,3 +694,6 @@ func mustParseAll(pemText string) []*x509.Certificate {
 	}
 	return all
 }
+
+// EncodeKey is the PKCS#8 PEM form every private key Daffa stores is sealed in.
+func EncodeKey(key crypto.Signer) (string, error) { return encodeKey(key) }

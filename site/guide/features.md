@@ -85,7 +85,8 @@ when it should speak up.
   stack and volume source a repository feeds.
 - **Registries** — credentials for private images.
 - **Storage** — S3-compatible buckets for backups.
-- **Certificates** — internal CAs, the certificates they sign, and backup encryption keys.
+- **Certificates** — internal CAs, ACME issuers (Let's Encrypt, Google Trust Services) and the
+  DNS providers they validate with, and backup encryption keys. See [Certificates](/guide/certificates).
 - **Keyrings** — rotatable application encryption keys, delivered to hosts in volumes.
 
 ### Alerts

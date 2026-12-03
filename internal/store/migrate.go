@@ -1305,6 +1305,60 @@ ALTER TABLE resource_monitors ADD COLUMN action_cooldown_secs INTEGER NOT NULL D
 ALTER TABLE monitor_alerts ADD COLUMN actions_at TEXT;
 ALTER TABLE monitor_alerts ADD COLUMN actions_log TEXT NOT NULL DEFAULT '';
 `},
+
+	// ACME: publicly trusted certificates from an ACME CA (Let's Encrypt, Google Trust
+	// Services, any RFC 8555 directory), validated over DNS. See .ai/acme.md.
+	//
+	// dns_providers is its own resource rather than a field of the issuer: one credential can
+	// serve many certificates, and the zones it may write are declared on it, so the blast
+	// radius of the token is visible in one place. secret_enc is the sealed JSON of the
+	// provider's secrets; config is the non-secret rest.
+	//
+	// acme_issuers holds an ACCOUNT at a CA: its sealed key and the account URL the CA
+	// assigned. The external-account-binding HMAC is used once, at registration, and never
+	// stored.
+	//
+	// A certificate issued over ACME names its issuer in issuer_id (ca_id stays NULL — that
+	// column means "a Daffa CA signs this"). renew_at is when the next renewal is due, from
+	// the CA's renewal information or a third of the lifetime; retry_at and failures are the
+	// backoff after a failed attempt, so a broken DNS token is not retried into the CA's rate
+	// limits.
+	//
+	// The role grants follow the certs capabilities they sit next to: dnsproviders.view (bit
+	// 6) to every role with certs.view, dnsproviders.edit (bit 7) to every role with certs.edit.
+	{name: "0023_acme", sql: `
+CREATE TABLE dns_providers (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    kind        TEXT NOT NULL,
+    config      TEXT NOT NULL DEFAULT '',
+    secret_enc  TEXT NOT NULL DEFAULT '',
+    zones       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    created_by  TEXT
+);
+CREATE TABLE acme_issuers (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL UNIQUE,
+    directory_url   TEXT NOT NULL,
+    email           TEXT NOT NULL DEFAULT '',
+    account_uri     TEXT NOT NULL,
+    account_key_enc TEXT NOT NULL,
+    profile         TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    created_by      TEXT
+);
+ALTER TABLE certificates ADD COLUMN issuer_id TEXT REFERENCES acme_issuers (id);
+ALTER TABLE certificates ADD COLUMN dns_provider_id TEXT REFERENCES dns_providers (id);
+ALTER TABLE certificates ADD COLUMN challenge TEXT NOT NULL DEFAULT '';
+ALTER TABLE certificates ADD COLUMN reuse_key INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE certificates ADD COLUMN renew_at TEXT;
+ALTER TABLE certificates ADD COLUMN renew_checked_at TEXT;
+ALTER TABLE certificates ADD COLUMN retry_at TEXT;
+ALTER TABLE certificates ADD COLUMN failures INTEGER NOT NULL DEFAULT 0;
+UPDATE role_caps SET mask = mask | 64 WHERE ns = 'certs' AND (mask & 1) <> 0;
+UPDATE role_caps SET mask = mask | 128 WHERE ns = 'certs' AND (mask & 2) <> 0;
+`},
 }
 
 // migrateWebhooks is 0021's Go step: every stack and volume source that had a webhook secret

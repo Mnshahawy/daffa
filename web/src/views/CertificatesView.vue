@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
-import { daffa, type CertDelivery, type Certificate } from '@/lib/api'
+import { daffa, type CertDelivery, type Certificate, type DnsCheck } from '@/lib/api'
 import { Cap } from '@/lib/caps'
 import { useSession } from '@/stores/session'
 import { confirm } from '@mnshahawy/daffa-console-ui'
@@ -13,6 +13,7 @@ import { BaseButton } from '@mnshahawy/daffa-console-ui'
 import { ListInput } from '@mnshahawy/daffa-console-ui'
 import { Select } from '@mnshahawy/daffa-console-ui'
 import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import { Switch } from '@mnshahawy/daffa-console-ui'
 import {
   DataTable,
   FilterBar,
@@ -33,7 +34,18 @@ const qc = useQueryClient()
 const canEditCerts = computed(() => session.can(Cap.CertsEdit))
 
 const { data: cas } = useQuery({ queryKey: ['cert-cas'], queryFn: daffa.cas })
-const { data: allCerts, isLoading: certsLoading } = useQuery({ queryKey: ['certs'], queryFn: daffa.certs })
+// An ACME order takes a minute or two and has no event to hang off, so the list polls while
+// one is running — and only then.
+const { data: allCerts, isLoading: certsLoading } = useQuery({
+  queryKey: ['certs'],
+  queryFn: daffa.certs,
+  refetchInterval: (q) => (q.state.data?.some((c) => c.ordering) ? 3_000 : false),
+})
+const { data: acmeOptions } = useQuery({
+  queryKey: ['acme-options'],
+  queryFn: daffa.acmeOptions,
+  enabled: canEditCerts,
+})
 const { data: allDeliveries, isLoading: deliveriesLoading } = useQuery({ queryKey: ['cert-deliveries'], queryFn: daffa.certDeliveries })
 const { data: envs } = useQuery({ queryKey: ['environments'], queryFn: daffa.environments })
 
@@ -66,7 +78,7 @@ const shownCerts = computed(() => {
         (c) =>
           c.name.toLowerCase().includes(q) ||
           c.sans.some((n) => n.toLowerCase().includes(q)) ||
-          (c.ca_name ?? '').toLowerCase().includes(q),
+          (c.ca_name ?? c.issuer_name ?? '').toLowerCase().includes(q),
       )
     : certs.value
   const dir = qs.dir.value === 'asc' ? 1 : -1
@@ -113,7 +125,10 @@ const addingCert = ref(false)
 // usages are editable — the server re-issues immediately with the same key. Name, CA and
 // environment are fixed, so the form disables or hides them.
 const editingCert = ref<Certificate | null>(null)
-const certUpload = ref(false)
+// Where the certificate comes from: one of Daffa's own CAs, a public CA over ACME, or an
+// upload. The three share a name and SANs and little else.
+const certSource = ref<'ca' | 'acme' | 'upload'>('ca')
+const certUpload = computed(() => certSource.value === 'upload')
 const certBlank = () => ({
   name: '',
   shared: false,
@@ -124,6 +139,10 @@ const certBlank = () => ({
   cert_pem: '',
   chain_pem: '',
   key_pem: '',
+  issuer_id: '',
+  dns_provider_id: '',
+  key_algo: 'ecdsa-p256',
+  reuse_key: false,
 })
 const certForm = ref(certBlank())
 const signingCAs = computed(() => (cas.value ?? []).filter((c) => c.can_sign && c.status === 'active'))
@@ -141,7 +160,7 @@ function sanKind(san: string): string {
 function startEditCert(c: Certificate) {
   editingCert.value = c
   addingCert.value = true
-  certUpload.value = false
+  certSource.value = c.issuer_id ? 'acme' : 'ca'
   certForm.value = {
     ...certBlank(),
     name: c.name,
@@ -150,8 +169,31 @@ function startEditCert(c: Certificate) {
     sans: [...c.sans],
     server: c.usages?.includes('server') ?? true,
     client: c.usages?.includes('client') ?? false,
+    issuer_id: c.issuer_id ?? '',
+    dns_provider_id: c.dns_provider_id ?? '',
+    reuse_key: !!c.reuse_key,
   }
 }
+
+// Where each name's validation record will land, after CNAMEs — shown before anything is
+// ordered, because a delegation that is wrong is otherwise invisible until the CA says so.
+const challengeChecks = ref<DnsCheck[]>([])
+let checkTimer: ReturnType<typeof setTimeout> | undefined
+watch(
+  () => [certSource.value, certForm.value.dns_provider_id, certForm.value.sans.join(' ')] as const,
+  ([source, provider, names]) => {
+    clearTimeout(checkTimer)
+    challengeChecks.value = []
+    if (source !== 'acme' || !provider || !names || !session.canAnywhere(Cap.DnsprovidersView)) return
+    checkTimer = setTimeout(async () => {
+      try {
+        challengeChecks.value = await daffa.checkDNSProvider(provider, { names: names.split(' ') })
+      } catch {
+        challengeChecks.value = []
+      }
+    }, 400)
+  },
+)
 
 function closeCertForm() {
   addingCert.value = false
@@ -163,40 +205,78 @@ const saveCert = useMutation({
   mutationFn: () => {
     const f = certForm.value
     const usages = [...(f.server ? ['server'] : []), ...(f.client ? ['client'] : [])]
+    const acme = certSource.value === 'acme'
     if (editingCert.value)
-      return daffa.updateCert(editingCert.value.id, { sans: f.sans, usages })
+      return daffa.updateCert(
+        editingCert.value.id,
+        acme ? { sans: f.sans, dns_provider_id: f.dns_provider_id, reuse_key: f.reuse_key } : { sans: f.sans, usages },
+      )
     // Created from a cluster's page, the cert belongs to that cluster unless
     // explicitly shared — the narrow default; other clusters never see it.
     const env_id = f.shared ? '' : session.envId
     return daffa.createCert(
       certUpload.value
         ? { name: f.name, env_id, cert_pem: f.cert_pem, chain_pem: f.chain_pem, key_pem: f.key_pem }
-        : { name: f.name, env_id, ca_id: f.ca_id, sans: f.sans, usages },
+        : acme
+          ? {
+              name: f.name,
+              env_id,
+              issuer_id: f.issuer_id,
+              dns_provider_id: f.dns_provider_id,
+              sans: f.sans,
+              key_algo: f.key_algo,
+              reuse_key: f.reuse_key,
+            }
+          : { name: f.name, env_id, ca_id: f.ca_id, sans: f.sans, usages },
     )
   },
-  onSuccess: () => {
+  onSuccess: (c) => {
     const edited = !!editingCert.value
     closeCertForm()
-    toast.ok(edited ? 'Certificate re-issued.' : 'Certificate created.')
+    if (c.issuer_id)
+      toast.ok(
+        c.ordering
+          ? 'Ordering from the CA — validation over DNS takes a minute or two.'
+          : edited
+            ? 'Certificate updated.'
+            : 'Certificate requested.',
+      )
+    else toast.ok(edited ? 'Certificate re-issued.' : 'Certificate created.')
     refresh()
   },
   onError: (e) =>
     toast.err(e, editingCert.value ? 'Could not re-issue the certificate.' : 'Could not create the certificate.'),
 })
 
+function renewLabel(at: string): string {
+  const d = daysLeft(at)
+  return d <= 0 ? 'renewal due' : `renews in ${d}d`
+}
+
+const when = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+
 function certStatus(c: Certificate): Status {
-  if (c.status === 'error') return { tone: 'danger', label: 'Renewal failing' }
+  if (c.ordering) return { tone: 'accent', label: c.pending ? 'Issuing' : 'Renewing', live: true }
+  if (c.pending)
+    return c.status === 'error'
+      ? { tone: 'danger', label: 'Issuance failing', detail: c.retry_at ? `retry ${when(c.retry_at)}` : undefined }
+      : { tone: 'accent', label: 'Queued' }
+  if (c.status === 'error')
+    return { tone: 'danger', label: 'Renewal failing', detail: c.retry_at ? `retry ${when(c.retry_at)}` : undefined }
   const d = daysLeft(c.not_after)
   if (d < 0) return { tone: 'danger', label: 'Expired' }
-  if (d <= c.renew_before_days && !c.ca_id)
+  // Only an upload needs a person: issued certificates (internal CA or ACME) renew themselves,
+  // and an ACME one renews on the CA's window, not renew_before_days.
+  if (d <= c.renew_before_days && !c.ca_id && !c.issuer_id)
     return { tone: 'warn', label: 'Expiring', detail: 'upload a replacement' }
   return { tone: 'success', label: 'Valid' }
 }
 
 const renewCert = useMutation({
   mutationFn: (id: string) => daffa.renewCert(id),
-  onSuccess: () => {
-    toast.ok('Certificate renewed.')
+  onSuccess: (c) => {
+    toast.ok(c.issuer_id ? 'Renewal started — the CA takes a minute or two.' : 'Certificate renewed.')
     refresh()
   },
   onError: (e) => toast.err(e, 'Could not renew the certificate.'),
@@ -390,13 +470,17 @@ async function onRemoveDelivery(d: CertDelivery) {
       </div>
 
       <form v-if="addingCert" class="surface mb-5 rounded-[var(--radius-card)] p-5" @submit.prevent="saveCert.mutate()">
-        <div v-if="!editingCert" class="mb-3 flex items-center gap-4 text-sm">
+        <div v-if="!editingCert" class="mb-3 flex flex-wrap items-center gap-4 gap-y-2 text-sm">
           <label class="flex items-center gap-2">
-            <input v-model="certUpload" type="radio" :value="false" class="accent-[var(--color-accent-500)]" />
-            Issue from a CA
+            <input v-model="certSource" type="radio" value="ca" class="accent-[var(--color-accent-500)]" />
+            Issue from an internal CA
           </label>
           <label class="flex items-center gap-2">
-            <input v-model="certUpload" type="radio" :value="true" class="accent-[var(--color-accent-500)]" />
+            <input v-model="certSource" type="radio" value="acme" class="accent-[var(--color-accent-500)]" />
+            Public CA (ACME)
+          </label>
+          <label class="flex items-center gap-2">
+            <input v-model="certSource" type="radio" value="upload" class="accent-[var(--color-accent-500)]" />
             Upload
           </label>
         </div>
@@ -408,7 +492,58 @@ async function onRemoveDelivery(d: CertDelivery) {
             <p v-if="editingCert" class="subtle mt-1 text-xs">The name is the filenames already delivered — fixed after creation.</p>
             <p v-else class="subtle mt-1 text-xs">Becomes the filenames in the volume: {{ certForm.name || 'name' }}.crt / .key</p>
           </div>
-          <template v-if="!certUpload">
+          <template v-if="certSource === 'acme'">
+            <div v-if="!editingCert">
+              <label for="crt-issuer" class="mb-1.5 block text-sm font-medium">ACME issuer</label>
+              <Select id="crt-issuer" v-model="certForm.issuer_id" required>
+                <option value="" disabled>Choose an issuer…</option>
+                <option v-for="i in acmeOptions?.issuers" :key="i.id" :value="i.id">{{ i.name }}</option>
+              </Select>
+              <p v-if="!acmeOptions?.issuers.length" class="subtle mt-1 text-xs">Add one under Settings → Authorities first.</p>
+            </div>
+            <div>
+              <label for="crt-dns" class="mb-1.5 block text-sm font-medium">DNS provider</label>
+              <Select id="crt-dns" v-model="certForm.dns_provider_id" required>
+                <option value="" disabled>Choose a provider…</option>
+                <option v-for="p in acmeOptions?.providers" :key="p.id" :value="p.id">{{ p.name }}</option>
+              </Select>
+              <p class="subtle mt-1 text-xs">Writes the validation records.</p>
+            </div>
+            <div class="sm:col-span-2">
+              <label for="crt-acme-sans" class="mb-1.5 block text-sm font-medium">Host names</label>
+              <ListInput id="crt-acme-sans" v-model="certForm.sans" required placeholder="mail.example.com or *.example.com — Enter to add" input-class="font-mono text-xs" />
+              <ul v-if="challengeChecks.length" class="mt-1.5 space-y-0.5 text-xs">
+                <li v-for="ch in challengeChecks" :key="ch.name" class="flex items-center gap-1.5 font-mono">
+                  <AppIcon :name="ch.allowed ? 'check' : 'x'" class="size-3 shrink-0" :style="{ color: ch.allowed ? 'var(--success)' : 'var(--danger)' }" />
+                  <span class="truncate" :title="`${ch.name} validates at ${ch.record}`">{{ ch.name }} → {{ ch.record }}</span>
+                </li>
+              </ul>
+              <p class="subtle mt-1 text-xs">
+                Validated over DNS: wildcards work, and nothing needs port 80. Where a record lands
+                outside the provider's zones, CNAME its <span class="font-mono">_acme-challenge</span>
+                name into one of them.
+                <template v-if="editingCert">Changing the names orders a new certificate; the current one stays until it arrives.</template>
+              </p>
+            </div>
+            <div v-if="!editingCert">
+              <label for="crt-algo" class="mb-1.5 block text-sm font-medium">Key</label>
+              <Select id="crt-algo" v-model="certForm.key_algo">
+                <option value="ecdsa-p256">ECDSA P-256</option>
+                <option value="rsa-2048">RSA 2048</option>
+                <option value="rsa-4096">RSA 4096</option>
+              </Select>
+              <p class="subtle mt-1 text-xs">RSA only for clients that cannot do ECDSA.</p>
+            </div>
+            <div>
+              <span class="mb-1.5 block text-sm font-medium">Renewals</span>
+              <Switch v-model="certForm.reuse_key" label="Keep the same key" />
+              <p class="subtle mt-1 text-xs">
+                Off: a fresh key every renewal. On for consumers that pin the key itself — a DANE
+                TLSA <span class="font-mono">3 1 1</span> record, for one.
+              </p>
+            </div>
+          </template>
+          <template v-else-if="!certUpload">
             <div v-if="!editingCert">
               <label for="crt-ca" class="mb-1.5 block text-sm font-medium">Authority</label>
               <Select id="crt-ca" v-model="certForm.ca_id" required>
@@ -474,7 +609,17 @@ async function onRemoveDelivery(d: CertDelivery) {
         </p>
 
         <BaseButton type="submit" intent="primary" size="md" class="mt-4" :loading="saveCert.isPending.value">
-          {{ editingCert ? 'Re-issue certificate' : certUpload ? 'Upload certificate' : 'Issue certificate' }}
+          {{
+            editingCert
+              ? certSource === 'acme'
+                ? 'Save certificate'
+                : 'Re-issue certificate'
+              : certUpload
+                ? 'Upload certificate'
+                : certSource === 'acme'
+                  ? 'Order certificate'
+                  : 'Issue certificate'
+          }}
         </BaseButton>
       </form>
 
@@ -503,18 +648,24 @@ async function onRemoveDelivery(d: CertDelivery) {
             <div class="subtle mt-0.5 truncate font-mono text-xs font-normal" :title="c.sans.join(' ')">{{ c.sans.join(' ') }}</div>
             <!-- The expiry column is hidden on a phone, but a cert's expiry is the thing this
                  page exists to answer for — so it rides along under the name. -->
-            <div class="subtle mt-0.5 font-mono text-xs font-normal md:hidden" :title="c.not_after">expires {{ expiry(c.not_after) }}</div>
+            <div v-if="!c.pending" class="subtle mt-0.5 font-mono text-xs font-normal md:hidden" :title="c.not_after">expires {{ expiry(c.not_after) }}</div>
             <div v-if="c.last_error" class="mt-0.5 truncate text-xs font-normal" :style="{ color: 'var(--danger)' }" :title="c.last_error">{{ c.last_error }}</div>
           </template>
           <template #cell-status="{ row: c }"><StatusPill :status="certStatus(c)" /></template>
-          <template #cell-ca="{ row: c }"><span class="subtle">{{ c.ca_name || 'uploaded' }}</span></template>
-          <template #cell-expiry="{ row: c }"><span class="subtle" :title="c.not_after">{{ expiry(c.not_after) }}</span></template>
+          <template #cell-ca="{ row: c }">
+            <span class="subtle">{{ c.ca_name || c.issuer_name || 'uploaded' }}</span>
+            <div v-if="c.issuer_id && c.renew_at && !c.pending" class="subtle mt-0.5 text-xs" :title="c.renew_at">{{ renewLabel(c.renew_at) }}</div>
+          </template>
+          <template #cell-expiry="{ row: c }">
+            <span v-if="c.pending" class="subtle">—</span>
+            <span v-else class="subtle" :title="c.not_after">{{ expiry(c.not_after) }}</span>
+          </template>
           <template #cell-actions="{ row: c }">
             <div v-if="canEditCerts" class="flex items-center justify-end gap-1">
-              <BaseButton v-if="c.ca_id" intent="secondary" size="xs" @click="startEditCert(c)">Edit</BaseButton>
-              <BaseButton v-if="c.ca_id" intent="secondary" size="xs" :disabled="renewCert.isPending.value" @click="renewCert.mutate(c.id)">
+              <BaseButton v-if="c.ca_id || c.issuer_id" intent="secondary" size="xs" @click="startEditCert(c)">Edit</BaseButton>
+              <BaseButton v-if="c.ca_id || c.issuer_id" intent="secondary" size="xs" :disabled="renewCert.isPending.value || c.ordering" @click="renewCert.mutate(c.id)">
                 <AppIcon name="restart" class="size-3" />
-                Renew
+                {{ c.pending ? 'Retry' : 'Renew' }}
               </BaseButton>
               <BaseButton intent="danger" size="xs" :disabled="removeCert.isPending.value" :aria-label="`Delete ${c.name}`" title="Delete" @click="onRemoveCert(c)">
                 <AppIcon name="trash" class="size-3.5" />
