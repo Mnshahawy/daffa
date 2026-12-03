@@ -29,7 +29,11 @@ import BaseButton from './BaseButton.vue'
  *   links, buttons and checkboxes in the row are lifted above the stretch and stay
  *   clickable. Do not put a second link in the primary column's slot: anchors cannot nest.
  * - **`@row` for rows that do something other than navigate** (open a drawer). Rows only read
- *   as clickable when a handler is attached, and are then focusable and answer Enter/Space.
+ *   as clickable when a handler is attached. Like a link row, the primary column then holds a
+ *   real `<button>` stretched over the row, rather than the `<tr>` itself being
+ *   `role="button"`: a button row takes every word in it as its name ("web-1 Running Test
+ *   Delete"), nests the row's own buttons inside a button, and swallowed its own clicks —
+ *   the check for "did this click land on a control?" found the row.
  * - **Sorting is the server's job.** A sortable header emits `sort` (and `update:sort`, so
  *   `v-model:sort` works); the table only draws the arrow. Sorting one cursor page in the
  *   browser would put the wrong rows in the right order.
@@ -81,7 +85,10 @@ export interface Column {
   sortable?: boolean | 'asc' | 'desc'
   /** One line with an ellipsis; the full text is the cell's tooltip. */
   truncate?: boolean
-  /** With `rowTo`: this column carries the row's link. Default: the first column. */
+  /**
+   * With `rowTo`, `@row` or `#expanded`: this column carries the row's link or button. Default:
+   * the first column. Keep other controls out of it — anchors and buttons cannot nest.
+   */
   link?: boolean
   /** The column the eye runs down: medium weight. Default: the link column, when rows link. */
   primary?: boolean
@@ -117,7 +124,10 @@ const props = withDefaults(
     error?: unknown
     /** Extra classes for one row (e.g. dimming an inert row). */
     rowClass?: (row: T) => string | undefined
-    /** Inline style for one row — a computed colour (a tone's edge) that no class can name. */
+    /**
+     * Inline style for one row — a computed colour (a tone's edge or tint) that no class can
+     * name. A `background` here still gives way to the hover and selection tints.
+     */
     rowStyle?: (row: T) => Record<string, string> | undefined
     /** The key of the row the page is currently about: accent edge and `aria-current`. */
     current?: Key | null
@@ -200,6 +210,21 @@ function toggleExpand(row: T) {
 /** A row that answers a click: it emits, or it opens in place. */
 const activates = (row: T) => live(row) && !linkOf(row) && (clickable.value || expandable(row))
 const isCurrent = (row: T) => props.current != null && props.rowKey(row) === props.current
+
+// An inline background would beat every class, so a tinted row (a refused audit entry) would
+// stop answering hover. It is passed down as a variable instead and drawn by a class, which the
+// hover and selection classes then outrank as they would any other background.
+function rowStyles(row: T): Record<string, string> {
+  const own = { ...props.rowStyle?.(row) }
+  const bg = own.background ?? own.backgroundColor
+  delete own.background
+  delete own.backgroundColor
+  return { borderColor: 'var(--border)', ...own, ...(bg ? { '--row-bg': bg } : {}) }
+}
+const tinted = (row: T) => {
+  const st = props.rowStyle?.(row)
+  return !!(st?.background ?? st?.backgroundColor)
+}
 const pad = computed(() => (props.compact ? 'px-3 py-1.5' : 'px-4 py-2.5'))
 
 const linkKey = computed(() => (props.columns.find((c) => c.link) ?? props.columns[0])?.key)
@@ -218,7 +243,7 @@ function setSelecting(on: boolean) {
 
 function isPrimary(c: Column): boolean {
   if (props.columns.some((x) => x.primary)) return !!c.primary
-  return !!props.rowTo && c.key === linkKey.value
+  return (!!props.rowTo || clickable.value || !!slots.expanded) && c.key === linkKey.value
 }
 
 const firstLoad = computed(() => props.loading && props.rows.length === 0 && !props.error)
@@ -343,17 +368,11 @@ function activate(row: T) {
   if (clickable.value) emit('row', row)
 }
 
+// The stretched button's ::after covers the row, so clicks anywhere reach it; this catches
+// what is left (a cell whose content sits above the stretch) without firing twice.
 function onRowClick(e: MouseEvent, row: T) {
   if (!activates(row) || fromControl(e)) return
   activate(row)
-}
-
-function onRowKey(e: KeyboardEvent, row: T) {
-  if (!activates(row) || e.target !== e.currentTarget) return
-  if (e.key === 'Enter' || e.key === ' ') {
-    e.preventDefault()
-    activate(row)
-  }
 }
 
 function errorText(e: unknown): string {
@@ -495,19 +514,16 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
             class="group/row border-b transition last:border-0"
             :class="[
               (activates(row) || linkOf(row)) && 'cursor-pointer hover:bg-[var(--surface-sunken)]',
-              linkOf(row) && 'relative',
+              (activates(row) || linkOf(row)) && 'relative',
+              tinted(row) && 'bg-[var(--row-bg)]',
               ((checks && isPicked(row)) || isCurrent(row)) && 'bg-[var(--accent-soft)]',
               isCurrent(row) && 'shadow-[inset_2px_0_0_var(--accent)] rtl:shadow-[inset_-2px_0_0_var(--accent)]',
               isExpanded(row) && 'border-b-0 bg-[var(--surface-sunken)]',
               rowClass?.(row),
             ]"
-            :style="{ borderColor: 'var(--border)', ...rowStyle?.(row) }"
-            :tabindex="activates(row) ? 0 : undefined"
-            :role="activates(row) ? 'button' : undefined"
-            :aria-expanded="expandable(row) ? isExpanded(row) : undefined"
+            :style="rowStyles(row)"
             :aria-current="isCurrent(row) ? 'true' : undefined"
             @click="onRowClick($event, row)"
-            @keydown="onRowKey($event, row)"
           >
             <td v-if="checks" class="w-10 py-2.5 pl-4 pr-0">
               <input
@@ -524,7 +540,7 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
               :key="c.key"
               :class="[
                 cellClasses(c),
-                linkOf(row) &&
+                (linkOf(row) || activates(row)) &&
                   c.key !== linkKey &&
                   '[&_:is(a,button,input,select,textarea,[role=button])]:relative [&_:is(a,button,input,select,textarea,[role=button])]:z-[1]',
               ]"
@@ -539,6 +555,15 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
               >
                 <slot :name="`cell-${c.key}`" :row="row" :expanded="isExpanded(row)" :toggle="() => toggleExpand(row)"><span v-if="blank(row, c.key)" class="subtle font-normal">—</span><template v-else>{{ field(row, c.key) }}</template></slot>
               </RouterLink>
+              <button
+                v-else-if="activates(row) && c.key === linkKey"
+                type="button"
+                class="rounded-sm text-start font-[inherit] after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-[var(--accent)]"
+                :aria-expanded="expandable(row) ? isExpanded(row) : undefined"
+                @click="activate(row)"
+              >
+                <slot :name="`cell-${c.key}`" :row="row" :expanded="isExpanded(row)" :toggle="() => toggleExpand(row)"><span v-if="blank(row, c.key)" class="subtle font-normal">—</span><template v-else>{{ field(row, c.key) }}</template></slot>
+              </button>
               <slot v-else :name="`cell-${c.key}`" :row="row" :expanded="isExpanded(row)" :toggle="() => toggleExpand(row)"><span v-if="blank(row, c.key)" class="subtle font-normal">—</span><template v-else>{{ field(row, c.key) }}</template></slot>
             </td>
             <td v-if="toggleCell" />

@@ -56,7 +56,16 @@ const inline = computed(() => (props.menuOnly ? [] : shown.value.filter((a) => a
 const folded = computed(() => (props.menuOnly ? shown.value : shown.value.filter((a) => !a.inline)))
 const keyOf = (a: RowAction) => a.id ?? a.label
 
+const wrap = ref<HTMLElement>()
 const busy = ref<string | null>(null)
+
+// A menu item disappears the moment it is chosen. If it still held focus, a dialog the action
+// opens would have nothing to hand focus back to on close, and the keyboard user would land at
+// the top of the page. So focus goes back to the kebab first.
+function fromMenu(a: RowAction) {
+  wrap.value?.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.focus({ preventScroll: true })
+  void run(a)
+}
 async function run(a: RowAction) {
   if (a.disabled || busy.value) return
   busy.value = keyOf(a)
@@ -101,7 +110,7 @@ function onMenuKey(e: KeyboardEvent) {
 </script>
 
 <template>
-  <div v-if="shown.length" class="flex items-center justify-end gap-1">
+  <div v-if="shown.length" ref="wrap" class="flex items-center justify-end gap-1">
     <BaseButton
       v-for="a in inline"
       :key="keyOf(a)"
@@ -140,7 +149,7 @@ function onMenuKey(e: KeyboardEvent) {
           :style="toneStyle(a)"
           :title="a.title"
           :disabled="a.disabled"
-          @click="run(a)"
+          @click="fromMenu(a)"
         >
           <AppIcon v-if="a.icon" :name="a.icon" class="size-3.5" />
           {{ a.label }}
