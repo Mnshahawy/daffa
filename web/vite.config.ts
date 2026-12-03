@@ -40,6 +40,15 @@ export default defineConfig({
       },
     },
   },
+  // The kit ships as source (.ts and .vue), and the dev pre-bundler cannot bundle .vue files.
+  // Pre-bundled, it splits in two: index.ts and its .ts modules go into one esbuild chunk, while
+  // each .vue component loads raw and imports its own copy of the same modules. Module state
+  // then exists twice — confirm() queued a dialog in one copy while ConfirmHost watched the
+  // other, so every confirmation in `pnpm dev` silently did nothing. Serving it unbundled keeps
+  // one copy. (The production build has no pre-bundling and was never affected.)
+  optimizeDeps: {
+    exclude: ['@mnshahawy/daffa-console-ui'],
+  },
   server: {
     // `pnpm dev` serves the UI with hot reload and proxies the API to a running
     // `make dev` (default :8099 — 8080 is too crowded a port to assume). Same-origin
