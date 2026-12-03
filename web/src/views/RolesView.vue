@@ -1,22 +1,49 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { daffa, type Role } from '@/lib/api'
 import { Cap } from '@/lib/caps'
-import { confirm } from '@mnshahawy/daffa-console-ui'
-import { toast } from '@mnshahawy/daffa-console-ui'
 import { useSession } from '@/stores/session'
 import CapabilityMatrix from '@/components/CapabilityMatrix.vue'
-import { AppIcon } from '@mnshahawy/daffa-console-ui'
-import { BaseButton } from '@mnshahawy/daffa-console-ui'
-import { EmptyState } from '@mnshahawy/daffa-console-ui'
+import {
+  AppIcon,
+  BaseButton,
+  DataTable,
+  EmptyState,
+  confirm,
+  defineColumns,
+  toast,
+} from '@mnshahawy/daffa-console-ui'
 
 const session = useSession()
 const qc = useQueryClient()
 
 const canEdit = computed(() => session.can(Cap.RolesEdit))
 
-const { data: roles } = useQuery({ queryKey: ['roles'], queryFn: daffa.roles })
+const { data: roles, isLoading, error: rolesError, refetch } = useQuery({
+  queryKey: ['roles'],
+  queryFn: daffa.roles,
+})
+
+const columns = computed(() =>
+  defineColumns([
+    { key: 'name', label: 'Role', width: 'stretch', primary: true },
+    { key: 'members', label: 'Members', align: 'end', width: '6rem', hideBelow: 'sm' },
+    { key: 'grants', label: 'Grants', width: '18rem', hideBelow: 'sm' },
+    ...(canEdit.value
+      ? [{ key: 'actions', label: 'Actions', hideLabel: true, align: 'end' as const, reveal: true }]
+      : []),
+  ]),
+)
+
+// The editor opens above the list. Clicking Edit on a role near the bottom of a long list
+// opened it off screen, so the click looked like it did nothing; bring it into view.
+const editor = ref<HTMLElement>()
+async function reveal() {
+  await nextTick()
+  editor.value?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  editor.value?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true })
+}
 const { data: capabilities } = useQuery({
   queryKey: ['capabilities'],
   queryFn: daffa.capabilities,
@@ -32,12 +59,14 @@ function startCreate() {
   creating.value = true
   editing.value = null
   form.value = { name: '', description: '', cap_names: [] }
+  void reveal()
 }
 
 function startEdit(r: Role) {
   creating.value = false
   editing.value = r
   form.value = { name: r.name, description: r.description, cap_names: [...r.cap_names] }
+  void reveal()
 }
 
 function cancel() {
@@ -116,7 +145,11 @@ async function remove(r: Role) {
     </div>
 
     <!-- Editor -->
-    <div v-if="creating || editing" class="surface mb-6 rounded-[var(--radius-card)] p-5">
+    <div
+      v-if="creating || editing"
+      ref="editor"
+      class="surface mb-6 scroll-mt-4 rounded-[var(--radius-card)] p-5"
+    >
       <p class="mb-4 text-sm font-medium">
         {{ editing ? `Edit “${editing.name}”` : 'New role' }}
       </p>
@@ -180,78 +213,61 @@ async function remove(r: Role) {
       </template>
     </EmptyState>
 
-    <div v-else-if="roles?.length" class="surface overflow-hidden rounded-[var(--radius-card)]">
-      <div class="overflow-x-auto">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">Role</th>
-              <th class="eyebrow hidden py-2 pr-4 text-left font-medium sm:table-cell">Members</th>
-              <th class="eyebrow hidden py-2 pr-4 text-left font-medium sm:table-cell">Grants</th>
-              <th v-if="canEdit" class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-            </tr>
-          </thead>
+    <DataTable
+      v-else-if="isLoading || rolesError || roles?.length"
+      :columns="columns"
+      :rows="roles ?? []"
+      :row-key="(r) => r.id"
+      :loading="isLoading"
+      :error="rolesError ? 'Could not load the roles.' : undefined"
+      :row-class="(r) => (editing?.id === r.id ? 'bg-[var(--accent-soft)]' : '')"
+      @retry="refetch()"
+    >
+      <template #cell-name="{ row: r }">
+        <div class="flex flex-wrap items-center gap-2">
+          <span>{{ r.name }}</span>
+          <span
+            v-if="r.is_admin"
+            class="rounded-md px-1.5 py-0.5 text-xs font-medium"
+            :style="{ background: 'var(--accent-soft)', color: 'var(--accent-text)' }"
+          >
+            every capability
+          </span>
+          <span v-if="r.builtin" class="subtle text-xs font-normal">built in</span>
+        </div>
+        <p v-if="r.description" class="muted mt-0.5 text-sm font-normal">{{ r.description }}</p>
+      </template>
 
-          <tbody>
-            <tr
-              v-for="r in roles"
-              :key="r.id"
-              class="border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
-              :style="{ borderColor: 'var(--border)' }"
-            >
-              <td class="px-4 py-3">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="font-medium">{{ r.name }}</span>
-                  <span
-                    v-if="r.is_admin"
-                    class="rounded-md px-1.5 py-0.5 text-xs font-medium"
-                    :style="{ background: 'var(--accent-soft)', color: 'var(--accent-text)' }"
-                  >
-                    every capability
-                  </span>
-                  <span v-if="r.builtin" class="subtle text-xs">built in</span>
-                </div>
-                <p v-if="r.description" class="muted mt-0.5 text-sm">{{ r.description }}</p>
-              </td>
+      <template #cell-members="{ row: r }">
+        <span :class="!r.members && 'subtle'">{{ r.members }}</span>
+      </template>
 
-              <td class="muted hidden py-3 pr-4 font-mono text-xs sm:table-cell">
-                {{ r.members }}
-              </td>
+      <template #cell-grants="{ row: r }">
+        <span v-if="r.is_admin" class="muted text-xs">
+          everything, including capabilities added in future versions
+        </span>
+        <span v-else-if="r.cap_names.length" class="muted text-xs">
+          {{ r.cap_names.length }} {{ r.cap_names.length === 1 ? 'capability' : 'capabilities' }}
+        </span>
+        <span v-else class="text-xs" :style="{ color: 'var(--warn)' }">
+          no capabilities — this role grants nothing
+        </span>
+      </template>
 
-              <td class="hidden py-3 pr-4 text-xs sm:table-cell">
-                <template v-if="r.is_admin">
-                  <span class="muted">
-                    everything, including capabilities added in future versions
-                  </span>
-                </template>
-                <template v-else-if="r.cap_names.length">
-                  <span class="muted font-mono">{{ r.cap_names.length }} capabilities</span>
-                </template>
-                <template v-else>
-                  <span :style="{ color: 'var(--warn)' }">
-                    no capabilities — this role grants nothing
-                  </span>
-                </template>
-              </td>
-
-              <td v-if="canEdit" class="py-3 pr-4">
-                <div class="flex items-center justify-end gap-1">
-                  <!-- The Admin role is all-capabilities by definition; a checkbox grid for it
-                       would be a grid that does nothing. -->
-                  <BaseButton v-if="!r.is_admin" intent="secondary" size="xs" @click="startEdit(r)">
-                    <AppIcon name="pencil" class="size-3" />
-                    Edit
-                  </BaseButton>
-                  <BaseButton v-if="!r.builtin" intent="danger" size="xs" @click="remove(r)">
-                    <AppIcon name="trash" class="size-3" />
-                    Delete
-                  </BaseButton>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
+      <template #cell-actions="{ row: r }">
+        <div class="flex items-center justify-end gap-1">
+          <!-- The Admin role is all-capabilities by definition; a checkbox grid for it would be a
+               grid that does nothing. -->
+          <BaseButton v-if="!r.is_admin" intent="secondary" size="xs" @click="startEdit(r)">
+            <AppIcon name="pencil" class="size-3" />
+            Edit
+          </BaseButton>
+          <BaseButton v-if="!r.builtin" intent="danger" size="xs" @click="remove(r)">
+            <AppIcon name="trash" class="size-3" />
+            Delete
+          </BaseButton>
+        </div>
+      </template>
+    </DataTable>
   </div>
 </template>

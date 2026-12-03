@@ -3,22 +3,75 @@ import { computed, ref } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { daffa, type APIToken, type Grant, type User } from '@/lib/api'
 import { Cap } from '@/lib/caps'
-import { confirm } from '@mnshahawy/daffa-console-ui'
 import { useSession } from '@/stores/session'
-import { toast } from '@mnshahawy/daffa-console-ui'
 import GrantPicker from '@/components/GrantPicker.vue'
 import TokenReveal from '@/components/TokenReveal.vue'
-import { AppIcon } from '@mnshahawy/daffa-console-ui'
-import { BaseButton } from '@mnshahawy/daffa-console-ui'
-import { EmptyState } from '@mnshahawy/daffa-console-ui'
-import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import {
+  AppIcon,
+  BaseButton,
+  DataTable,
+  DropdownMenu,
+  EmptyState,
+  Modal,
+  StatusPill,
+  confirm,
+  defineColumns,
+  toast,
+} from '@mnshahawy/daffa-console-ui'
 
 const session = useSession()
 const qc = useQueryClient()
 
 const canEdit = computed(() => session.can(Cap.UsersEdit))
 
-const { data: users } = useQuery({ queryKey: ['users'], queryFn: daffa.users })
+const { data: users, isLoading, error: usersError, refetch } = useQuery({
+  queryKey: ['users'],
+  queryFn: daffa.users,
+})
+
+const columns = computed(() =>
+  defineColumns([
+    { key: 'user', label: 'User', width: '16rem', primary: true },
+    { key: 'roles', label: 'Roles', width: 'stretch' },
+    { key: 'seen', label: 'Last signed in', width: '13rem', hideBelow: 'md' },
+    ...(canEdit.value
+      ? [{ key: 'actions', label: 'Actions', hideLabel: true, align: 'end' as const, reveal: true }]
+      : []),
+  ]),
+)
+
+// Every row used to carry five buttons — Roles, Email, Password, Disable, Delete — so a list of
+// ten people was fifty controls, one of them red on every line, and the eye could not find the
+// row it came for. One verb stays inline (roles: the thing an admin changes most); the rest go
+// behind the kebab, still in the colour of what they cost.
+interface RowAction {
+  id: string
+  label: string
+  icon: 'key' | 'mail' | 'pencil' | 'pause' | 'play' | 'trash'
+  tone?: 'warn' | 'danger'
+  run: () => void
+}
+function actionsFor(u: User): RowAction[] {
+  const out: RowAction[] = []
+  if (u.kind === 'bot') {
+    out.push({ id: 'tokens', label: `Tokens (${tokensOf(u).length})`, icon: 'key', run: () => startTokens(u) })
+  }
+  // Email and password are for local accounts only. An SSO account's email is the provider's and
+  // is re-synced on every sign-in.
+  if (u.kind === 'local') {
+    out.push({ id: 'email', label: 'Change email', icon: 'mail', run: () => startEmail(u) })
+    out.push({ id: 'password', label: 'Set password', icon: 'pencil', run: () => startPassword(u) })
+  }
+  // Disable is amber: they lose access, and get it back the moment you enable them. Delete is
+  // red: the account is gone.
+  out.push(
+    u.disabled
+      ? { id: 'enable', label: 'Enable', icon: 'play', run: () => toggleDisabled(u) }
+      : { id: 'disable', label: 'Disable', icon: 'pause', tone: 'warn', run: () => toggleDisabled(u) },
+  )
+  out.push({ id: 'delete', label: u.kind === 'bot' ? 'Delete bot' : 'Delete user', icon: 'trash', tone: 'danger', run: () => remove(u) })
+  return out
+}
 // Needed to offer roles when creating or granting. Someone with users.edit but not
 // roles.view cannot see the list — so they cannot grant anything, and the form says so
 // rather than showing an empty dropdown.
@@ -89,10 +142,7 @@ async function create() {
 }
 
 function startRoles(u: User) {
-  editingRoles.value = editingRoles.value?.id === u.id ? null : u
-  settingPassword.value = null
-  editingEmail.value = null
-  managingTokens.value = null
+  editingRoles.value = u
   // Only the locally granted ones are ours to change. The provider's are re-synced from
   // its claims on every login.
   selectedGrants.value = u.roles
@@ -168,18 +218,12 @@ async function remove(u: User) {
 }
 
 function startPassword(u: User) {
-  settingPassword.value = settingPassword.value?.id === u.id ? null : u
-  editingRoles.value = null
-  editingEmail.value = null
-  managingTokens.value = null
+  settingPassword.value = u
   newPassword.value = ''
 }
 
 function startEmail(u: User) {
-  editingEmail.value = editingEmail.value?.id === u.id ? null : u
-  editingRoles.value = null
-  settingPassword.value = null
-  managingTokens.value = null
+  editingEmail.value = u
   newEmail.value = u.email
 }
 
@@ -225,10 +269,8 @@ const tokenForm = ref({ name: '', expires_days: 0 })
 const minted = ref<{ name: string; token: string; owner: string } | null>(null)
 
 function startTokens(u: User) {
-  managingTokens.value = managingTokens.value?.id === u.id ? null : u
-  editingRoles.value = null
-  settingPassword.value = null
-  editingEmail.value = null
+  managingTokens.value = u
+  minted.value = null
   tokenForm.value = { name: '', expires_days: 0 }
 }
 
@@ -401,336 +443,281 @@ async function revokeToken(u: User, t: APIToken) {
       </template>
     </EmptyState>
 
-    <div v-else-if="users?.length" class="surface overflow-hidden rounded-[var(--radius-card)]">
-      <div class="overflow-x-auto">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">User</th>
-              <th class="eyebrow py-2 pr-4 text-left font-medium">Roles</th>
-              <th class="eyebrow hidden py-2 pr-4 text-left font-medium md:table-cell">
-                Last signed in
-              </th>
-              <th v-if="canEdit" class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-            </tr>
-          </thead>
+    <DataTable
+      v-else-if="isLoading || usersError || users?.length"
+      :columns="columns"
+      :rows="users ?? []"
+      :row-key="(u) => u.id"
+      :loading="isLoading"
+      :error="usersError ? 'Could not load the users.' : undefined"
+      :row-class="(u) => (u.disabled ? 'opacity-70' : '')"
+      @retry="refetch()"
+    >
+      <template #cell-user="{ row: u }">
+        <div class="flex flex-wrap items-center gap-2">
+          <span :class="u.disabled && 'line-through'">{{ u.label }}</span>
+          <span
+            class="subtle rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-normal"
+            :style="{ borderColor: 'var(--border)' }"
+          >
+            {{ u.kind === 'oidc' ? 'SSO' : u.kind === 'bot' ? 'bot' : 'password' }}
+          </span>
+          <StatusPill
+            v-if="u.disabled"
+            :status="{
+              tone: 'warn',
+              label: 'Disabled',
+              detail: u.kind === 'bot' ? 'its tokens are refused' : 'cannot sign in',
+            }"
+          />
+        </div>
+        <div v-if="u.email" class="subtle mt-0.5 truncate text-xs font-normal">{{ u.email }}</div>
+      </template>
 
-          <tbody>
-            <template v-for="u in users" :key="u.id">
+      <template #cell-roles="{ row: u }">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span
+            v-for="r in u.roles"
+            :key="`${r.role_id}:${r.env_id ?? ''}`"
+            class="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs"
+            :style="
+              r.is_admin
+                ? { background: 'var(--accent-soft)', color: 'var(--accent-text)' }
+                : { background: 'var(--surface-sunken)' }
+            "
+            :title="r.source === 'oidc' ? 'Granted by the identity provider: it comes back on the next sign-in' : undefined"
+          >
+            {{ describe(r.name, r.env_name) }}
+            <!-- Locked: the provider grants it, and it comes back on the next login. -->
+            <AppIcon v-if="r.source === 'oidc'" name="shield" class="size-3 opacity-70" />
+          </span>
+          <span v-if="!u.roles.length" class="text-xs" :style="{ color: 'var(--warn)' }">
+            {{
+              u.kind === 'bot'
+                ? 'no roles — its tokens can do nothing'
+                : 'no roles — this account can sign in and see nothing'
+            }}
+          </span>
+        </div>
+      </template>
+
+      <template #cell-seen="{ row: u }">
+        <span class="subtle text-xs">
+          <template v-if="u.kind === 'bot'">
+            <time v-if="lastTokenUse(u)" :title="lastTokenUse(u)">
+              token used {{ new Date(lastTokenUse(u)!).toLocaleString() }}
+            </time>
+            <template v-else>never signs in</template>
+          </template>
+          <time v-else-if="u.last_login_at" :title="u.last_login_at">
+            {{ new Date(u.last_login_at).toLocaleString() }}
+          </time>
+          <template v-else>never</template>
+        </span>
+      </template>
+
+      <template #cell-actions="{ row: u }">
+        <div class="flex items-center justify-end gap-1">
+          <BaseButton intent="ghost" size="xs" @click="startRoles(u)">Roles</BaseButton>
+          <DropdownMenu align="right">
+            <template #trigger>
+              <span
+                class="btn btn-ghost btn-xs btn-icon"
+                :aria-label="`More actions for ${u.label}`"
+                title="More actions"
+              >
+                <AppIcon name="more" class="size-3.5" />
+              </span>
+            </template>
+            <button
+              v-for="a in actionsFor(u)"
+              :key="a.id"
+              class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition hover:bg-[var(--surface-sunken)]"
+              :style="a.tone ? { color: a.tone === 'danger' ? 'var(--danger)' : 'var(--warn)' } : undefined"
+              @click="a.run()"
+            >
+              <AppIcon :name="a.icon" class="size-3.5" />
+              {{ a.label }}
+            </button>
+          </DropdownMenu>
+        </div>
+      </template>
+    </DataTable>
+
+    <!-- The editors were rows spliced in under the user, which pushed the rest of the list down
+         and, on a long list, opened somewhere off screen. A dialog opens where you are looking,
+         names the account in its title, and Escape always gets you out. -->
+    <Modal
+      v-if="editingRoles"
+      :title="`Roles for ${editingRoles.label}`"
+      description="Roles granted in Daffa. A role can be limited to one cluster."
+      size="xl"
+      @close="editingRoles = null"
+    >
+      <div v-if="roles?.length" class="mb-3">
+        <GrantPicker v-model="selectedGrants" :roles="roles" :envs="envs ?? []" />
+      </div>
+      <p v-else class="muted mb-3 text-xs">You cannot see the list of roles.</p>
+
+      <p v-if="editingRoles.roles.some((r) => r.source === 'oidc')" class="muted mb-3 text-xs">
+        Roles from the identity provider are not listed here. They are re-applied from its claims
+        every time this person signs in, so removing one would only last until they did.
+      </p>
+
+      <template #footer>
+        <BaseButton intent="secondary" size="sm" @click="editingRoles = null">Cancel</BaseButton>
+        <BaseButton intent="primary" size="sm" :loading="busy" @click="saveRoles">Save roles</BaseButton>
+      </template>
+    </Modal>
+
+    <!-- A bot's tokens: minted here, because a bot cannot sign in to mint its own -->
+    <Modal
+      v-if="managingTokens"
+      :title="`Tokens for ${managingTokens.label}`"
+      :description="`Actions taken with a token are audited as “${managingTokens.label} (token: name)”.`"
+      size="xl"
+      @close="managingTokens = null"
+    >
+      <div class="space-y-4 pb-4">
+        <TokenReveal
+          v-if="minted"
+          :name="minted.name"
+          :token="minted.token"
+          :owner="minted.owner"
+          @done="minted = null"
+        />
+
+        <div v-if="tokensOf(managingTokens).length" class="overflow-x-auto">
+          <table class="w-full text-sm">
+            <tbody>
               <tr
-                class="border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
+                v-for="t in tokensOf(managingTokens)"
+                :key="t.id"
+                class="border-b last:border-0"
                 :style="{ borderColor: 'var(--border)' }"
               >
-                <td class="px-4 py-3">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="font-medium" :class="u.disabled ? 'line-through opacity-60' : ''">
-                      {{ u.label }}
-                    </span>
-                    <span
-                      class="subtle rounded-md border px-1.5 py-0.5 font-mono text-[10px]"
-                      :style="{ borderColor: 'var(--border)' }"
-                    >
-                      {{ u.kind === 'oidc' ? 'SSO' : u.kind === 'bot' ? 'bot' : 'password' }}
-                    </span>
-                    <StatusPill
-                      v-if="u.disabled"
-                      :status="{
-                        tone: 'warn',
-                        label: 'Disabled',
-                        detail: u.kind === 'bot' ? 'its tokens are refused' : 'cannot sign in',
-                      }"
-                    />
-                  </div>
+                <td class="max-w-0 py-2 pr-3">
+                  <div class="font-medium">{{ t.name }}</div>
+                  <div class="subtle mt-0.5 truncate font-mono text-xs">{{ t.prefix }}…</div>
                 </td>
-
-                <td class="py-3 pr-4">
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    <span
-                      v-for="r in u.roles"
-                      :key="`${r.role_id}:${r.env_id ?? ''}`"
-                      class="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs"
-                      :style="
-                        r.is_admin
-                          ? { background: 'var(--accent-soft)', color: 'var(--accent-text)' }
-                          : { background: 'var(--surface-sunken)' }
-                      "
-                    >
-                      {{ describe(r.name, r.env_name) }}
-                      <!-- Locked: the provider grants it, and it comes back on the next login. -->
-                      <span v-if="r.source === 'oidc'" title="Granted by the identity provider">
-                        🔒
-                      </span>
-                    </span>
-                    <span v-if="!u.roles.length" class="text-xs" :style="{ color: 'var(--warn)' }">
-                      {{
-                        u.kind === 'bot'
-                          ? 'no roles — its tokens can do nothing'
-                          : 'no roles — this account can sign in and see nothing'
-                      }}
-                    </span>
-                  </div>
+                <td class="py-2 pr-3 text-xs" :style="t.expired ? { color: 'var(--danger)' } : {}">
+                  {{
+                    t.expired
+                      ? 'EXPIRED'
+                      : t.expires_at
+                        ? `expires ${new Date(t.expires_at).toLocaleDateString()}`
+                        : 'does not expire'
+                  }}
                 </td>
-
-                <td class="subtle hidden py-3 pr-4 text-xs md:table-cell">
-                  <template v-if="u.kind === 'bot'">
-                    <time v-if="lastTokenUse(u)" :title="lastTokenUse(u)">
-                      token used {{ new Date(lastTokenUse(u)!).toLocaleString() }}
-                    </time>
-                    <template v-else>never signs in</template>
-                  </template>
-                  <time v-else-if="u.last_login_at" :title="u.last_login_at">
-                    {{ new Date(u.last_login_at).toLocaleString() }}
-                  </time>
-                  <template v-else>never</template>
+                <td class="subtle hidden py-2 pr-3 text-right text-xs tabular-nums md:table-cell">
+                  {{ t.last_used_at ? `used ${new Date(t.last_used_at).toLocaleString()}` : 'never used' }}
                 </td>
-
-                <td v-if="canEdit" class="py-3 pr-4">
-                  <div class="flex flex-wrap items-center justify-end gap-1">
-                    <BaseButton intent="ghost" size="xs" @click="startRoles(u)">Roles</BaseButton>
-                    <BaseButton
-                      v-if="u.kind === 'bot'"
-                      intent="ghost"
-                      size="xs"
-                      @click="startTokens(u)"
-                    >
-                      Tokens ({{ tokensOf(u).length }})
-                    </BaseButton>
-                    <!-- Email and password are for local accounts only. An SSO account's
-                         email is the provider's and is re-synced on every sign-in. -->
-                    <BaseButton
-                      v-if="u.kind === 'local'"
-                      intent="ghost"
-                      size="xs"
-                      @click="startEmail(u)"
-                    >
-                      Email
-                    </BaseButton>
-                    <BaseButton
-                      v-if="u.kind === 'local'"
-                      intent="ghost"
-                      size="xs"
-                      @click="startPassword(u)"
-                    >
-                      Password
-                    </BaseButton>
-                    <!-- Disable is amber: they lose access, and they get it back the moment you
-                         click Enable. Delete is red: the account is gone. -->
-                    <BaseButton
-                      :intent="u.disabled ? 'secondary' : 'caution'"
-                      size="xs"
-                      @click="toggleDisabled(u)"
-                    >
-                      {{ u.disabled ? 'Enable' : 'Disable' }}
-                    </BaseButton>
-                    <BaseButton intent="danger" size="xs" @click="remove(u)">
-                      <AppIcon name="trash" class="size-3" />
-                      Delete
-                    </BaseButton>
-                  </div>
+                <td class="py-2 text-right">
+                  <BaseButton
+                    intent="danger"
+                    size="xs"
+                    :aria-label="`Revoke ${t.name}`"
+                    title="Revoke"
+                    @click="revokeToken(managingTokens, t)"
+                  >
+                    <AppIcon name="trash" class="size-3.5" />
+                  </BaseButton>
                 </td>
               </tr>
+            </tbody>
+          </table>
+        </div>
+        <p v-else-if="!minted" class="muted text-xs">
+          No tokens yet. Mint one and put it in your CI's secret storage as
+          <code class="font-mono">DAFFA_TOKEN</code>.
+        </p>
 
-              <!-- Role editor for this user -->
-              <tr
-                v-if="editingRoles?.id === u.id"
-                class="border-b last:border-0"
-                :style="{ borderColor: 'var(--border)', background: 'var(--surface-sunken)' }"
-              >
-                <td :colspan="canEdit ? 4 : 3" class="px-4 py-4">
-                  <p class="mb-2 text-sm font-medium">Roles granted in Daffa</p>
-
-                  <div v-if="roles?.length" class="mb-3">
-                    <GrantPicker v-model="selectedGrants" :roles="roles" :envs="envs ?? []" />
-                  </div>
-                  <p v-else class="muted mb-3 text-xs">You cannot see the list of roles.</p>
-
-                  <p v-if="u.roles.some((r) => r.source === 'oidc')" class="muted mb-3 text-xs">
-                    🔒 Roles from the identity provider are not listed here. They are re-applied
-                    from its claims every time this person signs in, so removing one would only
-                    last until they did.
-                  </p>
-
-                  <div class="flex gap-2">
-                    <BaseButton intent="primary" size="sm" :loading="busy" @click="saveRoles">
-                      Save roles
-                    </BaseButton>
-                    <BaseButton intent="secondary" size="sm" @click="editingRoles = null">
-                      Cancel
-                    </BaseButton>
-                  </div>
-                </td>
-              </tr>
-
-              <!-- A bot's tokens: minted here, because a bot cannot sign in to mint its own -->
-              <tr
-                v-if="managingTokens?.id === u.id"
-                class="border-b last:border-0"
-                :style="{ borderColor: 'var(--border)', background: 'var(--surface-sunken)' }"
-              >
-                <td :colspan="canEdit ? 4 : 3" class="space-y-4 px-4 py-4">
-                  <TokenReveal
-                    v-if="minted"
-                    :name="minted.name"
-                    :token="minted.token"
-                    :owner="minted.owner"
-                    @done="minted = null"
-                  />
-
-                  <div v-if="tokensOf(u).length" class="overflow-x-auto">
-                    <table class="w-full text-sm">
-                      <tbody>
-                        <tr
-                          v-for="t in tokensOf(u)"
-                          :key="t.id"
-                          class="border-b last:border-0"
-                          :style="{ borderColor: 'var(--border)' }"
-                        >
-                          <td class="max-w-0 py-2 pr-3">
-                            <div class="font-medium">{{ t.name }}</div>
-                            <div class="subtle mt-0.5 truncate font-mono text-xs">{{ t.prefix }}…</div>
-                          </td>
-                          <td class="py-2 pr-3 text-xs" :style="t.expired ? { color: 'var(--danger)' } : {}">
-                            {{
-                              t.expired
-                                ? 'EXPIRED'
-                                : t.expires_at
-                                  ? `expires ${new Date(t.expires_at).toLocaleDateString()}`
-                                  : 'does not expire'
-                            }}
-                          </td>
-                          <td class="subtle hidden py-2 pr-3 text-right font-mono text-xs md:table-cell">
-                            {{ t.last_used_at ? `used ${new Date(t.last_used_at).toLocaleString()}` : 'never used' }}
-                          </td>
-                          <td class="py-2 text-right">
-                            <BaseButton intent="danger" size="xs" @click="revokeToken(u, t)">
-                              <AppIcon name="trash" class="size-3.5" />
-                            </BaseButton>
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                  <p v-else-if="!minted" class="muted text-xs">
-                    No tokens yet. Mint one and put it in your CI's secret storage as
-                    <code class="font-mono">DAFFA_TOKEN</code>.
-                  </p>
-
-                  <form class="flex flex-wrap items-end gap-3" @submit.prevent="mintToken">
-                    <div>
-                      <label :for="`tok-name-${u.id}`" class="mb-1.5 block text-sm font-medium">New token</label>
-                      <input
-                        :id="`tok-name-${u.id}`"
-                        v-model="tokenForm.name"
-                        required
-                        placeholder="forgejo-ci"
-                        class="field"
-                        data-cursor="text"
-                      />
-                    </div>
-                    <div>
-                      <label :for="`tok-exp-${u.id}`" class="mb-1.5 block text-sm font-medium">
-                        Expires after (days)
-                      </label>
-                      <input
-                        :id="`tok-exp-${u.id}`"
-                        v-model.number="tokenForm.expires_days"
-                        type="number"
-                        min="0"
-                        class="field w-32"
-                        data-cursor="text"
-                      />
-                    </div>
-                    <BaseButton type="submit" intent="primary" size="sm" :disabled="!tokenForm.name" :loading="busy">
-                      Mint token
-                    </BaseButton>
-                    <BaseButton intent="secondary" size="sm" @click="managingTokens = null">Close</BaseButton>
-                  </form>
-                  <p class="subtle text-xs">
-                    0 days = never expires. Actions taken with a token are audited as
-                    “{{ u.label }} (token: name)”.
-                  </p>
-                </td>
-              </tr>
-
-              <!-- Email, for a local account -->
-              <tr
-                v-if="editingEmail?.id === u.id"
-                class="border-b last:border-0"
-                :style="{ borderColor: 'var(--border)', background: 'var(--surface-sunken)' }"
-              >
-                <td :colspan="canEdit ? 4 : 3" class="px-4 py-4">
-                  <form class="max-w-sm" @submit.prevent="saveEmail">
-                    <label :for="`email-${u.id}`" class="mb-1.5 block text-sm font-medium">
-                      Email for {{ u.label }}
-                    </label>
-                    <input
-                      :id="`email-${u.id}`"
-                      v-model="newEmail"
-                      type="email"
-                      autocomplete="off"
-                      class="field"
-                      data-cursor="text"
-                    />
-                    <p class="subtle mt-1 text-xs">
-                      Used for notifications and to identify the account. Leave blank to clear it.
-                    </p>
-
-                    <div class="mt-3 flex gap-2">
-                      <BaseButton type="submit" intent="primary" size="sm" :loading="busy">
-                        Save email
-                      </BaseButton>
-                      <BaseButton intent="secondary" size="sm" @click="editingEmail = null">
-                        Cancel
-                      </BaseButton>
-                    </div>
-                  </form>
-                </td>
-              </tr>
-
-              <!-- Password, for a local account -->
-              <tr
-                v-if="settingPassword?.id === u.id"
-                class="border-b last:border-0"
-                :style="{ borderColor: 'var(--border)', background: 'var(--surface-sunken)' }"
-              >
-                <td :colspan="canEdit ? 4 : 3" class="px-4 py-4">
-                  <form class="max-w-sm" @submit.prevent="resetPassword">
-                    <label :for="`pw-${u.id}`" class="mb-1.5 block text-sm font-medium">
-                      New password for {{ u.label }}
-                    </label>
-                    <input
-                      :id="`pw-${u.id}`"
-                      v-model="newPassword"
-                      type="password"
-                      autocomplete="new-password"
-                      class="field"
-                      data-cursor="text"
-                    />
-                    <p class="subtle mt-1 text-xs">
-                      At least 12 characters. Any session they have open keeps working.
-                    </p>
-
-                    <div class="mt-3 flex gap-2">
-                      <BaseButton
-                        type="submit"
-                        intent="primary"
-                        size="sm"
-                        :disabled="!newPassword"
-                        :loading="busy"
-                      >
-                        Set password
-                      </BaseButton>
-                      <BaseButton intent="secondary" size="sm" @click="settingPassword = null">
-                        Cancel
-                      </BaseButton>
-                    </div>
-                  </form>
-                </td>
-              </tr>
-            </template>
-          </tbody>
-        </table>
+        <form id="mint-token" class="flex flex-wrap items-end gap-3" @submit.prevent="mintToken">
+          <div>
+            <label for="tok-name" class="mb-1.5 block text-sm font-medium">New token</label>
+            <input
+              id="tok-name"
+              v-model="tokenForm.name"
+              required
+              placeholder="ci-deploy"
+              class="field"
+              data-cursor="text"
+            />
+          </div>
+          <div>
+            <label for="tok-exp" class="mb-1.5 block text-sm font-medium">Expires after (days)</label>
+            <input
+              id="tok-exp"
+              v-model.number="tokenForm.expires_days"
+              type="number"
+              min="0"
+              class="field w-32"
+              data-cursor="text"
+            />
+          </div>
+          <BaseButton type="submit" intent="primary" size="sm" :disabled="!tokenForm.name" :loading="busy">
+            Mint token
+          </BaseButton>
+        </form>
+        <p class="subtle text-xs">0 days = never expires.</p>
       </div>
-    </div>
+    </Modal>
+
+    <!-- Email, for a local account -->
+    <Modal v-if="editingEmail" :title="`Email for ${editingEmail.label}`" @close="editingEmail = null">
+      <form id="user-email" class="pb-4" @submit.prevent="saveEmail">
+        <label for="user-email-input" class="mb-1.5 block text-sm font-medium">Email</label>
+        <input
+          id="user-email-input"
+          v-model="newEmail"
+          type="email"
+          autocomplete="off"
+          class="field"
+          data-cursor="text"
+        />
+        <p class="subtle mt-1 text-xs">
+          Used for notifications and to identify the account. Leave blank to clear it.
+        </p>
+      </form>
+      <template #footer>
+        <BaseButton intent="secondary" size="sm" @click="editingEmail = null">Cancel</BaseButton>
+        <BaseButton type="submit" form="user-email" intent="primary" size="sm" :loading="busy">
+          Save email
+        </BaseButton>
+      </template>
+    </Modal>
+
+    <!-- Password, for a local account -->
+    <Modal
+      v-if="settingPassword"
+      :title="`New password for ${settingPassword.label}`"
+      @close="settingPassword = null"
+    >
+      <form id="user-password" class="pb-4" @submit.prevent="resetPassword">
+        <label for="user-password-input" class="mb-1.5 block text-sm font-medium">New password</label>
+        <input
+          id="user-password-input"
+          v-model="newPassword"
+          type="password"
+          autocomplete="new-password"
+          class="field"
+          data-cursor="text"
+        />
+        <p class="subtle mt-1 text-xs">At least 12 characters. Any session they have open keeps working.</p>
+      </form>
+      <template #footer>
+        <BaseButton intent="secondary" size="sm" @click="settingPassword = null">Cancel</BaseButton>
+        <BaseButton
+          type="submit"
+          form="user-password"
+          intent="primary"
+          size="sm"
+          :disabled="!newPassword"
+          :loading="busy"
+        >
+          Set password
+        </BaseButton>
+      </template>
+    </Modal>
   </div>
 </template>

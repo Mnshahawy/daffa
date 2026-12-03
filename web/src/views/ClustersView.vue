@@ -9,23 +9,48 @@ import { useSession } from '@/stores/session'
 import { Cap } from '@/lib/caps'
 import { streamProvision } from '@/lib/stream'
 import { RouterLink } from 'vue-router'
-import { AppIcon } from '@mnshahawy/daffa-console-ui'
-import { BaseButton } from '@mnshahawy/daffa-console-ui'
-import { CopyButton } from '@mnshahawy/daffa-console-ui'
-import { EmptyState } from '@mnshahawy/daffa-console-ui'
-import { Select } from '@mnshahawy/daffa-console-ui'
-import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import {
+  AppIcon,
+  BaseButton,
+  CopyButton,
+  DataTable,
+  EmptyState,
+  Modal,
+  QuickFilters,
+  Select,
+  StatusPill,
+  defineColumns,
+} from '@mnshahawy/daffa-console-ui'
 
 const qc = useQueryClient()
 const session = useSession()
 
 // The clusters are the environments the switcher shows; poll them so a cluster coming online after
 // an SSH reconnect or an agent join updates without a manual refresh.
-const { data: clusters } = useQuery({
+const {
+  data: clusters,
+  isLoading: clustersLoading,
+  error: clustersError,
+  refetch: refetchClusters,
+} = useQuery({
   queryKey: ['environments'],
   queryFn: daffa.environments,
   refetchInterval: 10_000,
 })
+
+const clusterColumns = defineColumns([
+  { key: 'status', label: 'Status', width: '9rem' },
+  { key: 'name', label: 'Cluster', width: 'stretch', primary: true },
+  { key: 'transport', label: 'Transport', width: '11rem', hideBelow: 'md', mono: true },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end' },
+])
+
+const agentColumns = defineColumns([
+  { key: 'status', label: 'Status', width: '9rem' },
+  { key: 'name', label: 'Agent', width: 'stretch', primary: true },
+  { key: 'version', label: 'Version', width: '9rem', hideBelow: 'md', mono: true },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
 
 const { data: sshKeys } = useQuery({ queryKey: ['ssh-keys'], queryFn: daffa.sshKeys })
 const hasKeys = computed(() => (sshKeys.value?.length ?? 0) > 0)
@@ -146,6 +171,9 @@ function canAddNode(c: Environment): boolean {
   return c.swarm && session.can(Cap.NodesEdit, c.id)
 }
 
+// The cluster whose Add node dialog is open, for its title.
+const addingNodeCluster = computed(() => clusters.value?.find((c) => c.id === addingNodeTo.value))
+
 function toggleAddNode(id: string) {
   addingNodeTo.value = addingNodeTo.value === id ? null : id
   nodeForm.value = nodeBlank()
@@ -193,7 +221,7 @@ function submitNode(cluster: string) {
 }
 
 // ── agents (status of machines that dial out) ────────────────────────────────────
-const { data: agents } = useQuery({
+const { data: agents, isLoading: agentsLoading } = useQuery({
   queryKey: ['agents'],
   queryFn: daffa.agents,
   refetchInterval: 10_000,
@@ -243,182 +271,190 @@ function installCommand(a: NewAgent): string {
     </div>
 
     <!-- The clusters that exist -->
-    <div class="surface mb-6 overflow-x-auto rounded-[var(--radius-card)]">
-      <table class="w-full text-sm">
-        <thead>
-          <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-            <th class="eyebrow px-4 py-2 text-left font-medium">Status</th>
-            <th class="eyebrow py-2 pr-4 text-left font-medium">Cluster</th>
-            <th class="eyebrow hidden py-2 pr-4 text-left font-medium md:table-cell">Transport</th>
-            <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          <template v-for="c in clusters" :key="c.id">
-            <tr
-              class="border-b transition hover:bg-[var(--surface-sunken)]"
-              :class="{ 'last:border-0': addingNodeTo !== c.id }"
-              :style="{ borderColor: 'var(--border)' }"
-            >
-              <td class="px-4 py-3"><StatusPill :status="hostStatus(c.status)" /></td>
-              <td class="py-3 pr-4">
-                <div class="font-medium">{{ c.name }}</div>
-                <div class="subtle mt-0.5 text-xs">
-                  {{ c.nodes.length }} node{{ c.nodes.length === 1 ? '' : 's' }}
-                </div>
-              </td>
-              <td class="subtle hidden py-3 pr-4 font-mono text-xs md:table-cell">{{ transport(c) }}</td>
-              <td class="py-3 pr-4 text-right">
-                <div class="flex flex-wrap items-center justify-end gap-1">
-                  <BaseButton
-                    v-if="canAddNode(c)"
-                    :intent="addingNodeTo === c.id ? 'primary' : 'secondary'"
-                    size="xs"
-                    @click="toggleAddNode(c.id)"
-                  >
-                    <AppIcon name="plus" class="size-3.5" />
-                    Add node
-                  </BaseButton>
-                  <BaseButton
-                    v-if="removable(c)"
-                    intent="danger"
-                    size="xs"
-                    :disabled="removeCluster.isPending.value"
-                    @click="onRemoveCluster(c)"
-                  >
-                    <AppIcon name="trash" class="size-3.5" />
-                    Remove
-                  </BaseButton>
-                  <span v-if="!canAddNode(c) && !removable(c)" class="subtle text-xs">—</span>
-                </div>
-              </td>
-            </tr>
+    <DataTable
+      class="mb-6"
+      :columns="clusterColumns"
+      :rows="clusters ?? []"
+      :row-key="(c) => c.id"
+      :loading="clustersLoading"
+      :error="clustersError ? 'Could not load the clusters.' : undefined"
+      :skeleton-rows="2"
+      @retry="refetchClusters()"
+    >
+      <template #cell-status="{ row: c }"><StatusPill :status="hostStatus(c.status)" /></template>
 
-            <!-- Add a node to this cluster's Swarm — over SSH or via an agent. -->
-            <tr
-              v-if="addingNodeTo === c.id"
-              class="border-b last:border-0"
-              :style="{ borderColor: 'var(--border)', background: 'var(--surface-sunken)' }"
-            >
-              <td colspan="4" class="px-4 py-4">
-                <div class="mb-3 flex gap-1">
-                  <BaseButton
-                    :intent="nodeForm.connection === 'ssh' ? 'primary' : 'ghost'"
-                    size="xs"
-                    @click="nodeForm.connection = 'ssh'"
-                  >
-                    Over SSH
-                  </BaseButton>
-                  <BaseButton
-                    :intent="nodeForm.connection === 'agent' ? 'primary' : 'ghost'"
-                    size="xs"
-                    @click="nodeForm.connection = 'agent'"
-                  >
-                    Via agent
-                  </BaseButton>
-                </div>
+      <template #cell-name="{ row: c }">
+        {{ c.name }}
+        <div class="subtle mt-0.5 text-xs font-normal">
+          {{ c.nodes.length }} node{{ c.nodes.length === 1 ? '' : 's' }}
+        </div>
+      </template>
 
-                <div class="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <label class="mb-1 block text-xs font-medium">Name</label>
-                    <input v-model="nodeForm.name" placeholder="worker-1" class="field" data-cursor="text" />
-                  </div>
-                  <div>
-                    <label class="mb-1 block text-xs font-medium">Role</label>
-                    <Select v-model="nodeForm.role">
-                      <option value="worker">Worker</option>
-                      <option value="manager">Manager</option>
-                    </Select>
-                  </div>
-                </div>
+      <template #cell-transport="{ row: c }">
+        <span class="subtle">{{ transport(c) }}</span>
+      </template>
 
-                <!-- SSH: Daffa dials the machine -->
-                <form v-if="nodeForm.connection === 'ssh'" class="mt-3 space-y-3" @submit.prevent="submitNode(c.id)">
-                  <p v-if="!hasKeys" class="text-sm" :style="{ color: 'var(--warn)' }">
-                    You need an SSH key first.
-                    <RouterLink :to="{ name: 'settings-ssh' }" class="underline">Add one under SSH keys</RouterLink>.
-                  </p>
-                  <template v-else>
-                    <div class="grid gap-3 sm:grid-cols-[1fr_6rem_1fr]">
-                      <div>
-                        <label class="mb-1 block text-xs font-medium">Host</label>
-                        <input v-model="nodeForm.host" required placeholder="10.0.0.10" class="field font-mono text-xs" data-cursor="text" />
-                      </div>
-                      <div>
-                        <label class="mb-1 block text-xs font-medium">Port</label>
-                        <input v-model.number="nodeForm.port" type="number" min="1" max="65535" class="field" />
-                      </div>
-                      <div>
-                        <label class="mb-1 block text-xs font-medium">SSH user</label>
-                        <input v-model="nodeForm.user" required placeholder="docker" class="field font-mono text-xs" data-cursor="text" />
-                      </div>
-                    </div>
-                    <div class="grid gap-3 sm:grid-cols-2">
-                      <div>
-                        <label class="mb-1 block text-xs font-medium">SSH key</label>
-                        <Select v-model="nodeForm.key_id">
-                          <option value="" disabled>Choose a key…</option>
-                          <option v-for="k in sshKeys" :key="k.id" :value="k.id">{{ k.name }} ({{ k.algo }})</option>
-                        </Select>
-                      </div>
-                      <div>
-                        <label class="mb-1 block text-xs font-medium">Docker endpoint <span class="subtle font-normal">(optional)</span></label>
-                        <input v-model="nodeForm.endpoint" placeholder="unix:///var/run/docker.sock" class="field font-mono text-xs" data-cursor="text" />
-                      </div>
-                    </div>
-                    <p class="subtle text-xs">
-                      The join needs 2377/tcp, 7946/tcp+udp and 4789/udp open between the node and the
-                      manager; Daffa cannot open a firewall for you.
-                    </p>
-                    <BaseButton type="submit" intent="primary" size="sm" :loading="addNode.isPending.value" :disabled="!nodeForm.key_id">
-                      Join node
-                    </BaseButton>
-                  </template>
-                </form>
+      <template #cell-actions="{ row: c }">
+        <div class="flex items-center justify-end gap-1">
+          <BaseButton v-if="canAddNode(c)" intent="secondary" size="xs" @click="toggleAddNode(c.id)">
+            <AppIcon name="plus" class="size-3.5" />
+            Add node
+          </BaseButton>
+          <BaseButton
+            v-if="removable(c)"
+            intent="danger"
+            size="xs"
+            :disabled="removeCluster.isPending.value"
+            @click="onRemoveCluster(c)"
+          >
+            <AppIcon name="trash" class="size-3.5" />
+            Remove
+          </BaseButton>
+        </div>
+      </template>
+    </DataTable>
 
-                <!-- Agent: the machine dials out; Daffa joins it when it connects -->
-                <form v-else class="mt-3 space-y-3" @submit.prevent="submitNode(c.id)">
-                  <div class="sm:w-1/2">
-                    <label class="mb-1 block text-xs font-medium">
-                      Advertise address <span class="subtle font-normal">(optional)</span>
-                    </label>
-                    <input v-model="nodeForm.advertise_addr" placeholder="the node's reachable IP" class="field font-mono text-xs" data-cursor="text" />
-                    <p class="subtle mt-1 text-xs">
-                      The address the manager reaches this node at, for the overlay. Leave blank to let
-                      the node detect it — set it if the node has more than one network.
-                    </p>
-                  </div>
-                  <p class="subtle text-xs">
-                    An agent dials out to Daffa (for a machine behind NAT). It needs the Swarm ports to
-                    the manager for the overlay just the same. When it connects, Daffa joins it.
-                  </p>
+    <!-- Add a node to a cluster's Swarm — over SSH or via an agent. A dialog rather than a row
+         spliced under the cluster: the form is the whole task while it is open, and as a row it
+         put Name and Role outside the <form>, so Enter in Name did nothing and none of its labels
+         were tied to their inputs. -->
+    <Modal
+      v-if="addingNodeCluster"
+      :title="`Add a node to ${addingNodeCluster.name}`"
+      description="The node joins this cluster's Swarm. Daffa issues the join; nobody runs docker swarm join."
+      size="xl"
+      @close="addingNodeTo = null"
+    >
+      <form id="add-node" class="space-y-3 pb-4" @submit.prevent="submitNode(addingNodeCluster.id)">
+        <QuickFilters
+          v-model="nodeForm.connection"
+          label="How Daffa reaches the node"
+          :options="[
+            { value: 'ssh', label: 'Over SSH' },
+            { value: 'agent', label: 'Via agent' },
+          ]"
+        />
 
-                  <div
-                    v-if="mintedAgent"
-                    class="rounded-[var(--radius-control)] border p-3"
-                    :style="{ background: 'var(--accent-soft)', borderColor: 'color-mix(in oklch, var(--accent) 35%, transparent)' }"
-                  >
-                    <p class="text-xs font-medium">Run this on <strong>{{ mintedAgent.name }}</strong>:</p>
-                    <div class="mt-2 flex items-start gap-2 rounded-[var(--radius-control)] p-2 font-mono text-xs" :style="{ background: 'var(--surface-sunken)' }">
-                      <code class="flex-1 break-all">{{ installCommand(mintedAgent) }}</code>
-                      <CopyButton intent="ghost" size="xs" class="shrink-0" :text="installCommand(mintedAgent!)" />
-                    </div>
-                    <p class="muted mt-2 text-xs">
-                      Shown once, expires in <span class="font-mono">{{ Math.round(mintedAgent.expires_in / 60) }}</span> minutes.
-                      When the agent connects, Daffa joins it to this cluster's Swarm.
-                    </p>
-                  </div>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label for="n-name" class="mb-1 block text-xs font-medium">Name</label>
+            <input id="n-name" v-model="nodeForm.name" placeholder="worker-1" class="field" data-cursor="text" />
+          </div>
+          <div>
+            <label for="n-role" class="mb-1 block text-xs font-medium">Role</label>
+            <Select id="n-role" v-model="nodeForm.role">
+              <option value="worker">Worker</option>
+              <option value="manager">Manager</option>
+            </Select>
+          </div>
+        </div>
 
-                  <BaseButton v-else type="submit" intent="primary" size="sm" :loading="createAgent.isPending.value" :disabled="!nodeForm.name">
-                    Create join command
-                  </BaseButton>
-                </form>
-              </td>
-            </tr>
+        <!-- SSH: Daffa dials the machine -->
+        <template v-if="nodeForm.connection === 'ssh'">
+          <p v-if="!hasKeys" class="text-sm" :style="{ color: 'var(--warn)' }">
+            You need an SSH key first.
+            <RouterLink :to="{ name: 'settings-ssh' }" class="underline">Add one under SSH keys</RouterLink>.
+          </p>
+          <template v-else>
+            <div class="grid gap-3 sm:grid-cols-[1fr_6rem_1fr]">
+              <div>
+                <label for="n-host" class="mb-1 block text-xs font-medium">Host</label>
+                <input id="n-host" v-model="nodeForm.host" required placeholder="10.0.0.10" class="field font-mono text-xs" data-cursor="text" />
+              </div>
+              <div>
+                <label for="n-port" class="mb-1 block text-xs font-medium">Port</label>
+                <input id="n-port" v-model.number="nodeForm.port" type="number" min="1" max="65535" class="field" />
+              </div>
+              <div>
+                <label for="n-user" class="mb-1 block text-xs font-medium">SSH user</label>
+                <input id="n-user" v-model="nodeForm.user" required placeholder="docker" class="field font-mono text-xs" data-cursor="text" />
+              </div>
+            </div>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label for="n-key" class="mb-1 block text-xs font-medium">SSH key</label>
+                <Select id="n-key" v-model="nodeForm.key_id">
+                  <option value="" disabled>Choose a key…</option>
+                  <option v-for="k in sshKeys" :key="k.id" :value="k.id">{{ k.name }} ({{ k.algo }})</option>
+                </Select>
+              </div>
+              <div>
+                <label for="n-endpoint" class="mb-1 block text-xs font-medium">
+                  Docker endpoint <span class="subtle font-normal">(optional)</span>
+                </label>
+                <input id="n-endpoint" v-model="nodeForm.endpoint" placeholder="unix:///var/run/docker.sock" class="field font-mono text-xs" data-cursor="text" />
+              </div>
+            </div>
+            <p class="subtle text-xs">
+              The join needs 2377/tcp, 7946/tcp+udp and 4789/udp open between the node and the
+              manager; Daffa cannot open a firewall for you.
+            </p>
           </template>
-        </tbody>
-      </table>
-    </div>
+        </template>
+
+        <!-- Agent: the machine dials out; Daffa joins it when it connects -->
+        <template v-else>
+          <div class="sm:w-1/2">
+            <label for="n-advertise" class="mb-1 block text-xs font-medium">
+              Advertise address <span class="subtle font-normal">(optional)</span>
+            </label>
+            <input id="n-advertise" v-model="nodeForm.advertise_addr" placeholder="the node's reachable IP" class="field font-mono text-xs" data-cursor="text" />
+            <p class="subtle mt-1 text-xs">
+              The address the manager reaches this node at, for the overlay. Leave blank to let the
+              node detect it — set it if the node has more than one network.
+            </p>
+          </div>
+          <p class="subtle text-xs">
+            An agent dials out to Daffa (for a machine behind NAT). It needs the Swarm ports to the
+            manager for the overlay just the same. When it connects, Daffa joins it.
+          </p>
+
+          <div
+            v-if="mintedAgent"
+            class="rounded-[var(--radius-control)] border p-3"
+            :style="{ background: 'var(--accent-soft)', borderColor: 'color-mix(in oklch, var(--accent) 35%, transparent)' }"
+          >
+            <p class="text-xs font-medium">Run this on <strong>{{ mintedAgent.name }}</strong>:</p>
+            <div class="mt-2 flex items-start gap-2 rounded-[var(--radius-control)] p-2 font-mono text-xs" :style="{ background: 'var(--surface-sunken)' }">
+              <code class="flex-1 break-all">{{ installCommand(mintedAgent) }}</code>
+              <CopyButton intent="ghost" size="xs" class="shrink-0" :text="installCommand(mintedAgent!)" />
+            </div>
+            <p class="muted mt-2 text-xs">
+              Shown once, expires in <span class="font-mono">{{ Math.round(mintedAgent.expires_in / 60) }}</span> minutes.
+              When the agent connects, Daffa joins it to this cluster's Swarm.
+            </p>
+          </div>
+        </template>
+      </form>
+
+      <template #footer>
+        <BaseButton intent="secondary" size="sm" @click="addingNodeTo = null">
+          {{ mintedAgent ? 'Done' : 'Cancel' }}
+        </BaseButton>
+        <BaseButton
+          v-if="nodeForm.connection === 'ssh' && hasKeys"
+          type="submit"
+          form="add-node"
+          intent="primary"
+          size="sm"
+          :loading="addNode.isPending.value"
+          :disabled="!nodeForm.key_id"
+        >
+          Join node
+        </BaseButton>
+        <BaseButton
+          v-else-if="nodeForm.connection === 'agent' && !mintedAgent"
+          type="submit"
+          form="add-node"
+          intent="primary"
+          size="sm"
+          :loading="createAgent.isPending.value"
+          :disabled="!nodeForm.name"
+        >
+          Create join command
+        </BaseButton>
+      </template>
+    </Modal>
 
     <!-- Add a cluster over SSH -->
     <div class="surface mb-8 rounded-[var(--radius-card)] p-5">
@@ -515,7 +551,7 @@ function installCommand(a: NewAgent): string {
     </div>
 
     <!-- Agents: the connection state of machines that dial out (added per cluster, above) -->
-    <div v-if="agents?.length" class="mb-3">
+    <div class="mb-3">
       <h3 class="text-sm font-semibold">Agents</h3>
       <p class="muted mt-0.5 max-w-2xl text-sm leading-relaxed">
         Machines that dial out to Daffa. Each is enrolled to a cluster from its “Add node” button;
@@ -523,49 +559,45 @@ function installCommand(a: NewAgent): string {
       </p>
     </div>
 
-    <div v-if="agents?.length" class="surface overflow-x-auto rounded-[var(--radius-card)]">
-      <table class="w-full text-sm">
-        <thead>
-          <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-            <th class="eyebrow px-4 py-2 text-left font-medium">Status</th>
-            <th class="eyebrow py-2 pr-4 text-left font-medium">Agent</th>
-            <th class="eyebrow hidden py-2 pr-4 text-left font-medium md:table-cell">Version</th>
-            <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr
-            v-for="a in agents"
-            :key="a.id"
-            class="border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
-            :style="{ borderColor: 'var(--border)' }"
-          >
-            <td class="px-4 py-3"><StatusPill :status="agentStatus(a)" /></td>
-            <td class="py-3 pr-4">
-              <div class="font-medium">{{ a.name }}</div>
-              <div class="subtle mt-0.5 text-xs">
-                <template v-if="a.status === 'pending'">waiting for the machine to check in</template>
-                <template v-else-if="a.last_seen">last seen {{ new Date(a.last_seen).toLocaleString() }}</template>
-                <template v-else>never seen</template>
-              </div>
-            </td>
-            <td class="subtle hidden py-3 pr-4 font-mono text-xs md:table-cell">{{ a.version || '—' }}</td>
-            <td class="py-3 pr-4 text-right">
-              <BaseButton intent="danger" size="xs" :disabled="removeAgent.isPending.value" @click="onRemoveAgent(a)">
-                <AppIcon name="trash" class="size-3.5" />
-                Remove
-              </BaseButton>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+    <DataTable
+      :columns="agentColumns"
+      :rows="agents ?? []"
+      :row-key="(a) => a.id"
+      :loading="agentsLoading"
+      :skeleton-rows="2"
+    >
+      <template #cell-status="{ row: a }"><StatusPill :status="agentStatus(a)" /></template>
 
-    <EmptyState
-      v-else
-      icon="server"
-      title="No agents"
-      body="Add a node to a Swarm cluster “via agent” to bring a machine that can only dial out under the same console."
-    />
+      <template #cell-name="{ row: a }">
+        {{ a.name }}
+        <div class="subtle mt-0.5 text-xs font-normal">
+          <template v-if="a.status === 'pending'">waiting for the machine to check in</template>
+          <time v-else-if="a.last_seen" :datetime="a.last_seen">
+            last seen {{ new Date(a.last_seen).toLocaleString() }}
+          </time>
+          <template v-else>never seen</template>
+        </div>
+      </template>
+
+      <template #cell-version="{ row: a }">
+        <span class="subtle">{{ a.version || '—' }}</span>
+      </template>
+
+      <template #cell-actions="{ row: a }">
+        <BaseButton intent="danger" size="xs" :disabled="removeAgent.isPending.value" @click="onRemoveAgent(a)">
+          <AppIcon name="trash" class="size-3.5" />
+          Remove
+        </BaseButton>
+      </template>
+
+      <!-- An empty agent list is normal, not a problem: say what an agent is for. -->
+      <template #empty>
+        <EmptyState
+          icon="server"
+          title="No agents"
+          body="Add a node to a Swarm cluster “via agent” to bring a machine that can only dial out under the same console."
+        />
+      </template>
+    </DataTable>
   </div>
 </template>

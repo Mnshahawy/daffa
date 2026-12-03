@@ -1,23 +1,51 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { ApiError, daffa, type Provider } from '@/lib/api'
 import { Cap } from '@/lib/caps'
-import { confirm } from '@mnshahawy/daffa-console-ui'
-import { toast } from '@mnshahawy/daffa-console-ui'
 import { useSession } from '@/stores/session'
-import { AppIcon } from '@mnshahawy/daffa-console-ui'
-import { BaseButton } from '@mnshahawy/daffa-console-ui'
-import { EmptyState } from '@mnshahawy/daffa-console-ui'
-import { Select } from '@mnshahawy/daffa-console-ui'
-import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import {
+  AppIcon,
+  BaseButton,
+  DataTable,
+  EmptyState,
+  Modal,
+  Select,
+  StatusPill,
+  confirm,
+  defineColumns,
+  toast,
+} from '@mnshahawy/daffa-console-ui'
 
 const session = useSession()
 const qc = useQueryClient()
 
 const canEdit = computed(() => session.can(Cap.SettingsEdit))
 
-const { data: providers } = useQuery({ queryKey: ['providers'], queryFn: daffa.providers })
+// isLoading matters: the empty state used to test only `!providers?.length`, which is also true
+// while the first request is in flight — so every visit opened on "No identity providers" and
+// then swapped it for the list.
+const {
+  data: providers,
+  isLoading,
+  error: providersError,
+  refetch,
+} = useQuery({ queryKey: ['providers'], queryFn: daffa.providers })
+
+const columns = defineColumns([
+  { key: 'status', label: 'Status', width: '8rem' },
+  { key: 'name', label: 'Provider', width: 'stretch', primary: true },
+  { key: 'client', label: 'Client', width: '16rem', hideBelow: 'lg' },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end' },
+])
+
+// The editor opens above the list; bring it into view, or Edit on a lower row looks like it did
+// nothing.
+const editorEl = ref<HTMLElement>()
+async function revealEditor() {
+  await nextTick()
+  editorEl.value?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+}
 const { data: roles } = useQuery({
   queryKey: ['roles'],
   queryFn: daffa.roles,
@@ -161,12 +189,14 @@ function startCreate() {
   chosenPreset.value = null
   presetSuggestion.value = { name: '', slug: '' }
   form.value = blank()
+  void revealEditor()
 }
 
 function startEdit(p: Provider) {
   creating.value = false
   editing.value = p
   form.value = { ...p, client_secret: '' } // blank means "keep the stored one"
+  void revealEditor()
 }
 
 function cancel() {
@@ -232,7 +262,16 @@ async function remove(p: Provider) {
 }
 
 // ── mappings ──────────────────────────────────────────────────────────────────
+// Edited in a dialog. They were a row spliced in under the provider, which DataTable has no
+// place for and which, with the editor open too, put two forms on screen for two providers.
 const expanded = ref<string | null>(null)
+const expandedProvider = computed(() => providers.value?.find((p) => p.id === expanded.value))
+
+function openMappings(p: Provider) {
+  expanded.value = p.id
+  // A half-typed mapping belongs to the provider it was typed for, not to the next one opened.
+  newMapping.value = { claim_value: '', role_id: '', env_id: '' }
+}
 const newMapping = ref({ claim_value: '', role_id: '', env_id: '' })
 
 // The key holds the ref itself, NOT `() => expanded.value`. vue-query unwraps a ref in a key and
@@ -272,9 +311,14 @@ async function removeMapping(id: string) {
   })
   if (!ok) return
 
-  await daffa.deleteMapping(expanded.value, id)
-  await refetchMappings()
-  toast.ok('Mapping deleted.')
+  // Unguarded, a refusal here was an unhandled rejection: nothing on screen, mapping still listed.
+  try {
+    await daffa.deleteMapping(expanded.value, id)
+    await refetchMappings()
+    toast.ok('Mapping deleted.')
+  } catch (e) {
+    toast.err(e, 'Could not delete the mapping.')
+  }
 }
 
 function roleName(id: string): string {
@@ -306,7 +350,8 @@ function roleName(id: string): string {
     <!-- Editor -->
     <form
       v-if="creating || editing"
-      class="surface mb-6 rounded-[var(--radius-card)] p-5"
+      ref="editorEl"
+      class="surface mb-6 scroll-mt-4 rounded-[var(--radius-card)] p-5"
       @submit.prevent="save"
     >
       <p class="mb-4 text-sm font-medium">
@@ -476,7 +521,7 @@ function roleName(id: string): string {
 
     <!-- List -->
     <EmptyState
-      v-if="!providers?.length && !creating"
+      v-if="!isLoading && !providersError && !providers?.length && !creating"
       icon="plug"
       title="No identity providers"
       body="Everyone signs in with a username and password. Add an OpenID Connect provider and Daffa will discover its endpoints from the issuer, then map the groups in its token onto roles here."
@@ -489,200 +534,162 @@ function roleName(id: string): string {
       </template>
     </EmptyState>
 
-    <div v-else-if="providers?.length" class="surface overflow-hidden rounded-[var(--radius-card)]">
-      <div class="overflow-x-auto">
-        <table class="w-full text-sm">
+    <DataTable
+      v-else-if="isLoading || providersError || providers?.length"
+      :columns="columns"
+      :rows="providers ?? []"
+      :row-key="(p) => p.id"
+      :loading="isLoading"
+      :error="providersError ? 'Could not load the identity providers.' : undefined"
+      :skeleton-rows="2"
+      @retry="refetch()"
+    >
+      <template #cell-status="{ row: p }">
+        <StatusPill
+          :status="p.enabled ? { tone: 'success', label: 'Enabled' } : { tone: 'neutral', label: 'Disabled' }"
+        />
+      </template>
+
+      <template #cell-name="{ row: p }">
+        {{ p.name }}
+        <div class="subtle mt-0.5 truncate font-mono text-xs font-normal" :title="p.issuer">{{ p.issuer }}</div>
+
+        <!-- The result of Test. The only reason anybody presses it. -->
+        <p
+          v-if="testResult?.id === p.id"
+          class="mt-2 text-xs font-normal"
+          role="status"
+          :style="{ color: testResult.ok ? 'var(--success)' : 'var(--danger)' }"
+        >
+          {{ testResult.message }}
+        </p>
+      </template>
+
+      <template #cell-client="{ row: p }">
+        <div class="truncate font-mono text-xs" :title="p.client_id">{{ p.client_id }}</div>
+        <div class="mt-0.5 text-xs">
+          <span v-if="p.has_secret" class="subtle">secret set</span>
+          <!-- Was a <template class="text-amber-600">, which styles nothing: a <template> is not
+               an element and never reaches the DOM. The one thing on this row that should have
+               been shouting was rendering as plain text. -->
+          <span v-else :style="{ color: 'var(--warn)' }">no secret</span>
+          <template v-if="p.roles_claim">
+            <span class="subtle"> · claim </span>
+            <code class="font-mono">{{ p.roles_claim }}</code>
+          </template>
+        </div>
+      </template>
+
+      <template #cell-actions="{ row: p }">
+        <div class="flex items-center justify-end gap-1">
+          <BaseButton intent="ghost" size="xs" @click="openMappings(p)">Role mapping</BaseButton>
+          <template v-if="canEdit">
+            <BaseButton intent="secondary" size="xs" :loading="testing === p.id" @click="test(p)">
+              Test
+            </BaseButton>
+            <BaseButton intent="secondary" size="xs" @click="startEdit(p)">
+              <AppIcon name="pencil" class="size-3" />
+              Edit
+            </BaseButton>
+            <BaseButton intent="danger" size="xs" :aria-label="`Delete ${p.name}`" title="Delete" @click="remove(p)">
+              <AppIcon name="trash" class="size-3" />
+            </BaseButton>
+          </template>
+        </div>
+      </template>
+    </DataTable>
+
+    <!-- Claim → role mappings -->
+    <Modal
+      v-if="expandedProvider"
+      :title="`Role mapping for ${expandedProvider.name}`"
+      size="xl"
+      @close="expanded = null"
+    >
+      <div class="pb-4">
+        <p class="text-sm">
+          Map <code class="font-mono">{{ expandedProvider.roles_claim || 'the roles claim' }}</code>
+          values to roles.
+        </p>
+        <p class="muted mb-3 mt-0.5 max-w-2xl text-xs">
+          Someone in several mapped groups gets <strong>all</strong> of those roles — the
+          capabilities add up. There is no “highest” role.
+        </p>
+
+        <table v-if="mappings?.length" class="mb-4 w-full text-sm">
           <thead>
             <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">Status</th>
-              <th class="eyebrow py-2 pr-4 text-left font-medium">Provider</th>
-              <th class="eyebrow hidden py-2 pr-4 text-left font-medium lg:table-cell">Client</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
+              <th class="eyebrow py-1.5 text-left font-medium">Claim value</th>
+              <th class="eyebrow py-1.5 text-left font-medium">Role granted</th>
+              <th v-if="canEdit" class="py-1.5"><span class="sr-only">Actions</span></th>
             </tr>
           </thead>
-
           <tbody>
-            <template v-for="p in providers" :key="p.id">
-              <tr
-                class="border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
-                :style="{ borderColor: 'var(--border)' }"
-              >
-                <td class="px-4 py-3 align-top">
-                  <StatusPill
-                    :status="
-                      p.enabled
-                        ? { tone: 'success', label: 'Enabled' }
-                        : { tone: 'neutral', label: 'Disabled' }
-                    "
-                  />
-                </td>
-
-                <td class="max-w-0 py-3 pr-4 align-top">
-                  <div class="font-medium">{{ p.name }}</div>
-                  <div class="subtle mt-0.5 truncate font-mono text-xs">{{ p.issuer }}</div>
-
-                  <!-- The result of Test. The only reason anybody presses it. -->
-                  <p
-                    v-if="testResult?.id === p.id"
-                    class="mt-2 text-xs"
-                    :style="{ color: testResult.ok ? 'var(--success)' : 'var(--danger)' }"
-                  >
-                    {{ testResult.message }}
-                  </p>
-                </td>
-
-                <td class="hidden py-3 pr-4 align-top text-xs lg:table-cell">
-                  <div class="font-mono">{{ p.client_id }}</div>
-                  <div class="mt-0.5">
-                    <template v-if="p.has_secret">
-                      <span class="subtle">secret set</span>
-                    </template>
-                    <!-- Was a <template class="text-amber-600">, which styles nothing: a
-                         <template> is not an element and never reaches the DOM. The one thing on
-                         this row that should have been shouting was rendering as plain text. -->
-                    <span v-else :style="{ color: 'var(--warn)' }">no secret</span>
-                    <template v-if="p.roles_claim">
-                      <span class="subtle"> · claim </span>
-                      <code class="font-mono">{{ p.roles_claim }}</code>
-                    </template>
-                  </div>
-                </td>
-
-                <td class="py-3 pr-4 align-top">
-                  <div class="flex flex-col items-end gap-1 md:flex-row md:items-center md:justify-end">
-                    <BaseButton
-                      intent="ghost"
-                      size="xs"
-                      @click="expanded = expanded === p.id ? null : p.id"
-                    >
-                      <AppIcon
-                        name="chevronRight"
-                        class="size-3 transition-transform"
-                        :class="expanded === p.id ? 'rotate-90' : ''"
-                      />
-                      Role mapping
-                    </BaseButton>
-                    <template v-if="canEdit">
-                      <BaseButton
-                        intent="secondary"
-                        size="xs"
-                        :loading="testing === p.id"
-                        @click="test(p)"
-                      >
-                        Test
-                      </BaseButton>
-                      <BaseButton intent="secondary" size="xs" @click="startEdit(p)">
-                        <AppIcon name="pencil" class="size-3" />
-                        Edit
-                      </BaseButton>
-                      <BaseButton intent="danger" size="xs" @click="remove(p)">
-                        <AppIcon name="trash" class="size-3" />
-                        Delete
-                      </BaseButton>
-                    </template>
-                  </div>
-                </td>
-              </tr>
-
-              <!-- Claim → role mappings -->
-              <tr
-                v-if="expanded === p.id"
-                class="border-b last:border-0"
-                :style="{ borderColor: 'var(--border)', background: 'var(--surface-sunken)' }"
-              >
-                <td colspan="4" class="px-4 py-4">
-                  <p class="text-sm font-medium">
-                    Map <code class="font-mono">{{ p.roles_claim || 'the roles claim' }}</code> to
-                    roles
-                  </p>
-                  <p class="muted mt-0.5 mb-3 max-w-2xl text-xs">
-                    Someone in several mapped groups gets <strong>all</strong> of those roles —
-                    the capabilities add up. There is no “highest” role.
-                  </p>
-
-                  <table v-if="mappings?.length" class="mb-3 w-full text-sm">
-                    <thead>
-                      <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-                        <th class="eyebrow py-1.5 text-left font-medium">Claim value</th>
-                        <th class="eyebrow py-1.5 text-left font-medium">Role granted</th>
-                        <th v-if="canEdit" class="eyebrow py-1.5 text-right font-medium">
-                          Actions
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr
-                        v-for="m in mappings"
-                        :key="m.ID"
-                        class="border-b last:border-0"
-                        :style="{ borderColor: 'var(--border)' }"
-                      >
-                        <td class="py-2 pr-4 font-mono text-xs">{{ m.ClaimValue }}</td>
-                        <td class="py-2 pr-4">
-                          {{ m.RoleName || roleName(m.RoleID) }}
-                          <span v-if="m.EnvName" class="muted">on {{ m.EnvName }}</span>
-                        </td>
-                        <td v-if="canEdit" class="py-2 text-right">
-                          <BaseButton intent="danger" size="xs" @click="removeMapping(m.ID)">
-                            Delete
-                          </BaseButton>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                  <p v-else class="muted mb-3 text-xs">
-                    No mappings. Everyone signing in here gets
-                    <template v-if="p.default_role_id">the default role.</template>
-                    <template v-else>
-                      <strong>refused</strong> — set a default role, or map at least one group.
-                    </template>
-                  </p>
-
-                  <form v-if="canEdit" class="flex flex-wrap items-end gap-2" @submit.prevent="addMapping">
-                    <div class="min-w-48 flex-1">
-                      <label :for="`m-claim-${p.id}`" class="eyebrow mb-1 block">Claim value</label>
-                      <input
-                        :id="`m-claim-${p.id}`"
-                        v-model="newMapping.claim_value"
-                        placeholder="ops-admins"
-                        class="field font-mono text-xs"
-                        data-cursor="text"
-                      />
-                    </div>
-
-                    <div class="w-44">
-                      <label :for="`m-role-${p.id}`" class="eyebrow mb-1 block">Role</label>
-                      <Select :id="`m-role-${p.id}`" v-model="newMapping.role_id">
-                        <option value="">Choose a role…</option>
-                        <option v-for="r in roles" :key="r.id" :value="r.id">{{ r.name }}</option>
-                      </Select>
-                    </div>
-
-                    <!-- A role that administers Daffa itself cannot be limited to one host, so it
-                         is not offered one — rather than offering it and having the server refuse. -->
-                    <div v-if="mappingRole?.scopable" class="w-40">
-                      <label :for="`m-env-${p.id}`" class="eyebrow mb-1 block">Scope</label>
-                      <Select :id="`m-env-${p.id}`" v-model="newMapping.env_id">
-                        <option value="">Everywhere</option>
-                        <option v-for="e in envs" :key="e.id" :value="e.id">on {{ e.name }}</option>
-                      </Select>
-                    </div>
-
-                    <BaseButton
-                      type="submit"
-                      intent="primary"
-                      size="md"
-                      :disabled="!newMapping.claim_value || !newMapping.role_id"
-                    >
-                      Add mapping
-                    </BaseButton>
-                  </form>
-                </td>
-              </tr>
-            </template>
+            <tr
+              v-for="m in mappings"
+              :key="m.ID"
+              class="border-b last:border-0"
+              :style="{ borderColor: 'var(--border)' }"
+            >
+              <td class="py-2 pr-4 font-mono text-xs">{{ m.ClaimValue }}</td>
+              <td class="py-2 pr-4">
+                {{ m.RoleName || roleName(m.RoleID) }}
+                <span v-if="m.EnvName" class="muted">on {{ m.EnvName }}</span>
+              </td>
+              <td v-if="canEdit" class="py-2 text-right">
+                <BaseButton intent="danger" size="xs" @click="removeMapping(m.ID)">Delete</BaseButton>
+              </td>
+            </tr>
           </tbody>
         </table>
+        <p v-else class="muted mb-4 text-xs">
+          No mappings. Everyone signing in here gets
+          <template v-if="expandedProvider.default_role_id">the default role.</template>
+          <template v-else>
+            <strong>refused</strong> — set a default role, or map at least one group.
+          </template>
+        </p>
+
+        <form v-if="canEdit" class="flex flex-wrap items-end gap-2" @submit.prevent="addMapping">
+          <div class="min-w-48 flex-1">
+            <label for="m-claim" class="eyebrow mb-1 block">Claim value</label>
+            <input
+              id="m-claim"
+              v-model="newMapping.claim_value"
+              placeholder="ops-admins"
+              class="field font-mono text-xs"
+              data-cursor="text"
+            />
+          </div>
+
+          <div class="w-44">
+            <label for="m-role" class="eyebrow mb-1 block">Role</label>
+            <Select id="m-role" v-model="newMapping.role_id">
+              <option value="">Choose a role…</option>
+              <option v-for="r in roles" :key="r.id" :value="r.id">{{ r.name }}</option>
+            </Select>
+          </div>
+
+          <!-- A role that administers Daffa itself cannot be limited to one host, so it is not
+               offered one — rather than offering it and having the server refuse. -->
+          <div v-if="mappingRole?.scopable" class="w-40">
+            <label for="m-env" class="eyebrow mb-1 block">Scope</label>
+            <Select id="m-env" v-model="newMapping.env_id">
+              <option value="">Everywhere</option>
+              <option v-for="e in envs" :key="e.id" :value="e.id">on {{ e.name }}</option>
+            </Select>
+          </div>
+
+          <BaseButton
+            type="submit"
+            intent="primary"
+            size="md"
+            :disabled="!newMapping.claim_value || !newMapping.role_id"
+          >
+            Add mapping
+          </BaseButton>
+        </form>
       </div>
-    </div>
+    </Modal>
   </div>
 </template>

@@ -1,18 +1,23 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { daffa, type Alert, type Monitor, type MonitorAction } from '@/lib/api'
 import { Cap } from '@/lib/caps'
-import { confirm } from '@mnshahawy/daffa-console-ui'
 import { useSession } from '@/stores/session'
-import { toast } from '@mnshahawy/daffa-console-ui'
 import { type Status } from '@/lib/status'
-import { AppIcon } from '@mnshahawy/daffa-console-ui'
-import { BaseButton } from '@mnshahawy/daffa-console-ui'
-import { ComboBox } from '@mnshahawy/daffa-console-ui'
-import { EmptyState } from '@mnshahawy/daffa-console-ui'
-import { Select } from '@mnshahawy/daffa-console-ui'
-import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import {
+  AppIcon,
+  BaseButton,
+  ComboBox,
+  DataTable,
+  EmptyState,
+  Select,
+  StatusPill,
+  Switch,
+  confirm,
+  defineColumns,
+  toast,
+} from '@mnshahawy/daffa-console-ui'
 import MonitorActionsEditor from '@/components/MonitorActionsEditor.vue'
 
 const session = useSession()
@@ -23,7 +28,65 @@ const canEdit = computed(() => session.canAnywhere(Cap.MonitorsEdit))
 // capability EVERYWHERE, not on the host you happen to have selected.
 const canEditFleet = computed(() => session.can(Cap.MonitorsEdit, ''))
 
-const { data: monitors } = useQuery({ queryKey: ['monitors'], queryFn: daffa.monitors })
+const {
+  data: monitors,
+  isLoading: monitorsLoading,
+  error: monitorsError,
+  refetch: refetchMonitors,
+} = useQuery({ queryKey: ['monitors'], queryFn: daffa.monitors })
+
+const alertColumns = defineColumns([
+  { key: 'state', label: 'State', width: '8rem' },
+  { key: 'service', label: 'Service', width: 'stretch', primary: true },
+  { key: 'monitor', label: 'Monitor', width: '12rem', hideBelow: 'md' },
+  { key: 'value', label: 'Value', align: 'end', width: '7rem', mono: true },
+  { key: 'since', label: 'Since', align: 'end', width: '7rem', hideBelow: 'sm' },
+])
+
+const ruleColumns = defineColumns([
+  { key: 'state', label: 'State', width: '9rem' },
+  { key: 'rule', label: 'Rule', width: 'stretch', primary: true },
+  // Hidden on phones without loss: the sentence already ends "on <cluster>".
+  { key: 'cluster', label: 'Cluster', width: '9rem', hideBelow: 'md' },
+  { key: 'on', label: 'Enabled', width: '5.5rem', hideBelow: 'sm' },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
+
+const recoveredColumns = defineColumns([
+  { key: 'state', label: 'State', width: '8rem' },
+  { key: 'service', label: 'Service', width: '16rem', primary: true },
+  { key: 'why', label: 'Why it cleared', width: 'stretch' },
+  { key: 'when', label: 'Recovered', align: 'end', width: '7rem', hideBelow: 'sm' },
+])
+
+// Turning a rule off for the night used to mean Edit, find the checkbox at the bottom of the
+// form, untick, Save — four steps for one bit, through a form that also held every other field
+// of the rule. It takes effect the moment it is flipped, so it is a switch on the row.
+const toggling = ref<string | null>(null)
+function canEditRule(m: Monitor): boolean {
+  return session.can(Cap.MonitorsEdit, m.env_id)
+}
+async function setEnabled(m: Monitor, enabled: boolean) {
+  toggling.value = m.id
+  try {
+    await daffa.updateMonitor(m.id, { ...m, enabled })
+    await qc.invalidateQueries({ queryKey: ['monitors'] })
+    toast.ok(enabled ? `${m.name} is watching again.` : `${m.name} is off. Nothing fires until you turn it back on.`)
+  } catch (e) {
+    toast.err(e, 'Could not change the monitor.')
+  } finally {
+    toggling.value = null
+  }
+}
+
+// The editor sits under the list. Edit on a rule near the top of a long list opened it below the
+// fold, so the click looked like it did nothing; bring it into view and put the cursor in Name.
+const editorEl = ref<HTMLElement>()
+async function revealEditor() {
+  await nextTick()
+  editorEl.value?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  editorEl.value?.querySelector<HTMLInputElement>('#m-name')?.focus({ preventScroll: true })
+}
 const { data: alerts } = useQuery({
   queryKey: ['alerts'],
   queryFn: daffa.alerts,
@@ -229,6 +292,7 @@ function edit(m: Monitor) {
   // A copy of each action: the editor mutates them in place, and Cancel must leave the list alone.
   draft.value = { ...m, actions: (m.actions ?? []).map((a) => ({ ...a })) }
   decompose(m)
+  void revealEditor()
 }
 
 function reset() {
@@ -398,48 +462,28 @@ const recoveredStatus: Status = { tone: 'success', label: 'Recovered' }
         Firing
       </h3>
 
-      <div class="overflow-x-auto">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">State</th>
-              <th class="eyebrow py-2 pr-4 text-left font-medium">Service</th>
-              <th class="eyebrow hidden py-2 pr-4 text-left font-medium md:table-cell">Monitor</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Value</th>
-              <th class="eyebrow hidden py-2 pr-4 text-right font-medium sm:table-cell">Since</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="a in firing"
-              :key="a.id"
-              class="border-b last:border-0"
-              :style="{ borderColor: 'var(--border)' }"
-            >
-              <td class="px-4 py-3">
-                <StatusPill :status="firingStatus" />
-              </td>
-              <td class="py-3 pr-4">
-                <span class="font-medium">{{ a.container_name }}</span>
-                <span v-if="a.stack" class="subtle text-xs"> · {{ a.stack }}</span>
-                <ul v-if="a.actions?.length" class="mt-1 space-y-0.5 text-xs">
-                  <li v-for="(r, i) in a.actions" :key="i" :title="r.detail" class="truncate">
-                    <span :style="{ color: r.ok ? 'var(--success)' : 'var(--danger)' }">{{ r.kind }}</span>
-                    <span class="subtle"> — {{ r.detail.split('\n')[0] }}</span>
-                  </li>
-                </ul>
-              </td>
-              <td class="hidden py-3 pr-4 md:table-cell">{{ a.monitor_name }}</td>
-              <td class="py-3 pr-4 text-right font-mono text-xs font-medium">
-                {{ fmtValue(a, monitorFor(a)) }}
-              </td>
-              <td class="subtle hidden py-3 pr-4 text-right text-xs sm:table-cell">
-                {{ ago(a.started_at) }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <DataTable plain :columns="alertColumns" :rows="firing" :row-key="(a) => a.id">
+        <template #cell-state><StatusPill :status="firingStatus" /></template>
+        <template #cell-service="{ row: a }">
+          {{ a.container_name }}
+          <span v-if="a.stack" class="subtle text-xs font-normal"> · {{ a.stack }}</span>
+          <ul v-if="a.actions?.length" class="mt-1 space-y-0.5 text-xs font-normal">
+            <li v-for="(r, i) in a.actions" :key="i" :title="r.detail" class="truncate">
+              <span :style="{ color: r.ok ? 'var(--success)' : 'var(--danger)' }">{{ r.kind }}</span>
+              <span class="subtle"> — {{ r.detail.split('\n')[0] }}</span>
+            </li>
+          </ul>
+        </template>
+        <template #cell-monitor="{ row: a }">{{ a.monitor_name }}</template>
+        <template #cell-value="{ row: a }">
+          <span class="font-medium">{{ fmtValue(a, monitorFor(a)) }}</span>
+        </template>
+        <template #cell-since="{ row: a }">
+          <time class="subtle text-xs" :datetime="a.started_at" :title="new Date(a.started_at).toLocaleString()">
+            {{ ago(a.started_at) }}
+          </time>
+        </template>
+      </DataTable>
     </section>
 
     <!-- ── the rules ─────────────────────────────────────────────────────────── -->
@@ -454,77 +498,68 @@ const recoveredStatus: Status = { tone: 'success', label: 'Recovered' }
         , on the <em>Resource monitor fired</em> event.
       </p>
 
-      <div v-if="monitors?.length" class="overflow-x-auto">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow py-2 pr-4 text-left font-medium">State</th>
-              <th class="eyebrow py-2 pr-4 text-left font-medium">Rule</th>
-              <!-- Hidden on phones without loss: the sentence already ends "on <cluster>". -->
-              <th class="eyebrow hidden py-2 pr-4 text-left font-medium md:table-cell">Cluster</th>
-              <th class="eyebrow py-2 text-right font-medium">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="m in monitors"
-              :key="m.id"
-              class="border-b align-top last:border-0"
-              :class="{ 'opacity-60': !m.enabled }"
-              :style="{ borderColor: 'var(--border)' }"
-            >
-              <td class="py-3 pr-4">
-                <StatusPill :status="monitorState(m)" />
-              </td>
-
-              <td class="py-3 pr-4">
-                <div class="font-medium">{{ m.name }}</div>
-                <div class="subtle mt-0.5 text-xs leading-snug">{{ sentence(m) }}</div>
-              </td>
-
-              <td class="hidden py-3 pr-4 md:table-cell">
-                <span
-                  class="subtle inline-block rounded-md border px-1.5 py-0.5 font-mono text-[10px] whitespace-nowrap"
-                  :style="{ borderColor: 'var(--border)' }"
-                >
-                  {{ envName(m.env_id) }}
-                </span>
-              </td>
-
-              <td class="py-3">
-                <div class="flex items-center justify-end gap-1">
-                  <BaseButton v-if="canEdit" intent="secondary" size="xs" @click="edit(m)">
-                    <AppIcon name="pencil" class="size-3.5" />
-                    Edit
-                  </BaseButton>
-                  <BaseButton
-                    v-if="canEdit"
-                    intent="danger"
-                    size="xs"
-                    :disabled="busy"
-                    @click="remove(m)"
-                  >
-                    <AppIcon name="trash" class="size-3.5" />
-                    Delete
-                  </BaseButton>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
       <EmptyState
-        v-else
+        v-if="!monitorsLoading && !monitorsError && !monitors?.length"
         icon="gauge"
         title="No monitors yet"
         body="A monitor watches CPU or memory for a container and emails you when it stays over the line for a whole window — the difference between a spike, which is normal, and a leak, which is not."
       />
 
+      <DataTable
+        v-else
+        :columns="ruleColumns"
+        :rows="monitors ?? []"
+        :row-key="(m) => m.id"
+        :loading="monitorsLoading"
+        :error="monitorsError ? 'Could not load the monitors.' : undefined"
+        :skeleton-rows="3"
+        :row-class="(m) => (editing === m.id ? 'bg-[var(--accent-soft)]' : !m.enabled ? 'opacity-60' : undefined)"
+        @retry="refetchMonitors()"
+      >
+        <template #cell-state="{ row: m }"><StatusPill :status="monitorState(m)" /></template>
+
+        <template #cell-rule="{ row: m }">
+          {{ m.name }}
+          <div class="subtle mt-0.5 text-xs font-normal leading-snug">{{ sentence(m) }}</div>
+        </template>
+
+        <template #cell-cluster="{ row: m }">
+          <span
+            class="subtle inline-block whitespace-nowrap rounded-md border px-1.5 py-0.5 font-mono text-[10px]"
+            :style="{ borderColor: 'var(--border)' }"
+          >
+            {{ envName(m.env_id) }}
+          </span>
+        </template>
+
+        <template #cell-on="{ row: m }">
+          <Switch
+            :model-value="m.enabled"
+            :aria-label="`${m.name} enabled`"
+            :disabled="!canEditRule(m) || toggling === m.id"
+            @change="(v) => setEnabled(m, v)"
+          />
+        </template>
+
+        <template #cell-actions="{ row: m }">
+          <div v-if="canEditRule(m)" class="flex items-center justify-end gap-1">
+            <BaseButton intent="secondary" size="xs" @click="edit(m)">
+              <AppIcon name="pencil" class="size-3.5" />
+              Edit
+            </BaseButton>
+            <BaseButton intent="danger" size="xs" :disabled="busy" @click="remove(m)">
+              <AppIcon name="trash" class="size-3.5" />
+              Delete
+            </BaseButton>
+          </div>
+        </template>
+      </DataTable>
+
       <!-- ── the editor ───────────────────────────────────────────────────────── -->
       <form
         v-if="canEdit"
-        class="mt-5 space-y-4 border-t pt-5"
+        ref="editorEl"
+        class="mt-5 scroll-mt-4 space-y-4 border-t pt-5"
         :style="{ borderColor: 'var(--border)' }"
         @submit.prevent="save"
       >
@@ -548,7 +583,7 @@ const recoveredStatus: Status = { tone: 'success', label: 'Recovered' }
                 id="m-enabled"
                 v-model="draft.enabled"
                 type="checkbox"
-                class="accent-[var(--color-accent-500)]"
+                class="accent-[var(--accent)]"
               />
               Enabled
             </label>
@@ -709,7 +744,7 @@ const recoveredStatus: Status = { tone: 'success', label: 'Recovered' }
                 v-model="form.enabled"
                 type="checkbox"
                 :disabled="!canEditFleet"
-                class="accent-[var(--color-accent-500)]"
+                class="accent-[var(--accent)]"
               />
               Record samples
             </label>
@@ -792,46 +827,30 @@ const recoveredStatus: Status = { tone: 'success', label: 'Recovered' }
         </p>
       </div>
 
-      <div class="overflow-x-auto">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">State</th>
-              <th class="eyebrow py-2 pr-4 text-left font-medium">Service</th>
-              <th class="eyebrow py-2 pr-4 text-left font-medium">Why it cleared</th>
-              <th class="eyebrow hidden py-2 pr-4 text-right font-medium sm:table-cell">
-                Recovered
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="a in recent"
-              :key="a.id"
-              class="border-b last:border-0"
-              :style="{ borderColor: 'var(--border)' }"
-            >
-              <td class="px-4 py-3">
-                <StatusPill :status="recoveredStatus" />
-              </td>
-              <td class="py-3 pr-4">
-                <span class="font-medium">{{ a.container_name }}</span>
-                <span class="subtle text-xs"> · {{ a.monitor_name }}</span>
-                <ul v-if="a.actions?.length" class="mt-1 space-y-0.5 text-xs">
-                  <li v-for="(r, i) in a.actions" :key="i" :title="r.detail" class="truncate">
-                    <span :style="{ color: r.ok ? 'var(--success)' : 'var(--danger)' }">{{ r.kind }}</span>
-                    <span class="subtle"> — {{ r.detail.split('\n')[0] }}</span>
-                  </li>
-                </ul>
-              </td>
-              <td class="muted py-3 pr-4 text-xs">{{ a.resolve_reason }}</td>
-              <td class="subtle hidden py-3 pr-4 text-right text-xs sm:table-cell">
-                {{ a.resolved_at ? ago(a.resolved_at) : '' }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <DataTable plain :columns="recoveredColumns" :rows="recent" :row-key="(a) => a.id">
+        <template #cell-state><StatusPill :status="recoveredStatus" /></template>
+        <template #cell-service="{ row: a }">
+          {{ a.container_name }}
+          <span class="subtle text-xs font-normal"> · {{ a.monitor_name }}</span>
+          <ul v-if="a.actions?.length" class="mt-1 space-y-0.5 text-xs font-normal">
+            <li v-for="(r, i) in a.actions" :key="i" :title="r.detail" class="truncate">
+              <span :style="{ color: r.ok ? 'var(--success)' : 'var(--danger)' }">{{ r.kind }}</span>
+              <span class="subtle"> — {{ r.detail.split('\n')[0] }}</span>
+            </li>
+          </ul>
+        </template>
+        <template #cell-why="{ row: a }"><span class="muted text-xs">{{ a.resolve_reason }}</span></template>
+        <template #cell-when="{ row: a }">
+          <time
+            v-if="a.resolved_at"
+            class="subtle text-xs"
+            :datetime="a.resolved_at"
+            :title="new Date(a.resolved_at).toLocaleString()"
+          >
+            {{ ago(a.resolved_at) }}
+          </time>
+        </template>
+      </DataTable>
     </section>
   </div>
 </template>
