@@ -40,6 +40,23 @@ import AppIcon from './AppIcon.vue'
  * `multiple` takes an array model, keeps the list open while picking, and shows the picks as
  * chips in the trigger; Backspace on the trigger drops the last one.
  *
+ * Rich rows. `#option="{ option, active, selected }"` replaces an option's label block (a name,
+ * a status pill and a mono id on one row); the selection check and the multiple checkbox stay
+ * the component's, so every list marks the current choice the same way. `#value="{ option,
+ * label }"` does the same for the closed trigger (single only; `option` is undefined for a value
+ * whose option was never seen), so a pill or an id can sit INSIDE the control instead of beside
+ * it — and mono goes on the id alone, not forced over the whole trigger through `selectClass`.
+ *
+ * `clearable` puts a clear button on the trigger that sets the model to `null` (`[]` with
+ * `multiple`); Delete or Backspace on the trigger does the same. It replaces the "All" / "None"
+ * pseudo-option: a filter that is off is an empty control, not a choice that means "no choice".
+ *
+ * `freeEntry` accepts a value that is not in the list: once the typed text passes `validate`
+ * (default: not blank) and matches no option, a last row offers "Use “<text>”". For an id
+ * pasted from elsewhere that a lookup does not return. The typed text becomes the value as is.
+ *
+ * `#empty="{ query }"` replaces the "No matches" line, e.g. to say what the lookup searches.
+ *
  * What a real `<select>` gave for free and this cannot: the mobile system picker, and native
  * `required` validation. `required` is kept for intent (aria-required), but an empty submit is
  * caught server-side — the trade for a themed list. The listbox ARIA is built by hand below.
@@ -94,11 +111,27 @@ const props = withDefaults(
     valueLabel?: string
     /** Array model, chips in the trigger. */
     multiple?: boolean
+    /** A clear button on the trigger; clearing sets `null` (`[]` with `multiple`). */
+    clearable?: boolean
+    /** Offer the typed text itself as a value when it matches no option. Implies `searchable`. */
+    freeEntry?: boolean
+    /** With `freeEntry`: whether the typed (trimmed) text may be used. Default: not blank. */
+    validate?: (text: string) => boolean
   }>(),
   { searchable: undefined, searchPlaceholder: 'Search…', emptyText: 'No matches' },
 )
 
-const emit = defineEmits<{ 'update:modelValue': [Value | Value[]]; change: [] }>()
+const emit = defineEmits<{ 'update:modelValue': [Value | Value[] | null]; change: [] }>()
+
+defineSlots<{
+  default?: () => unknown
+  /** One option's label block. The check mark / checkbox stay outside it. */
+  option?: (p: { option: SelectOption; active: boolean; selected: boolean }) => unknown
+  /** The closed trigger's content, single mode. */
+  value?: (p: { option: SelectOption | undefined; label: string }) => unknown
+  /** In place of "No matches". */
+  empty?: (p: { query: string }) => unknown
+}>()
 
 const slots = useSlots()
 const uid = useId()
@@ -185,6 +218,14 @@ const singleLabel = computed(() => {
   if (props.multiple || !values.value.length) return ''
   return labelOf(values.value[0]) ?? props.valueLabel ?? ''
 })
+// The chosen option itself, for the #value slot.
+const singleOption = computed(() => {
+  if (props.multiple || !values.value.length) return undefined
+  const k = key(values.value[0])
+  return options.value.find((x) => key(x.value) === k) ?? seen.get(k)
+})
+const hasValue = computed(() => values.value.length > 0)
+const showClear = computed(() => props.clearable && hasValue.value && !props.disabled)
 const singleDir = computed(() =>
   props.multiple || !values.value.length ? undefined : seen.get(key(values.value[0]))?.dir,
 )
@@ -193,14 +234,16 @@ const chips = computed(() =>
 )
 
 // ── search ──────────────────────────────────────────────────────────────────
-const searching = computed(() => props.searchable ?? (!!props.load || options.value.length >= SEARCH_FROM))
+const searching = computed(
+  () => props.searchable ?? (!!props.load || !!props.freeEntry || options.value.length >= SEARCH_FROM),
+)
 const search = ref('')
 
 // Case- and accent-insensitive: "cafe" finds "Café", and Arabic matches with or without its
 // short-vowel marks.
 const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase()
 
-const filtered = computed(() => {
+const results = computed(() => {
   // A lookup's options are already the answer to the query.
   if (props.load || !searching.value) return options.value
   const q = fold(search.value.trim())
@@ -208,10 +251,25 @@ const filtered = computed(() => {
   return options.value.filter((o) => fold(`${o.label}\n${o.description ?? ''}\n${o.keywords ?? ''}`).includes(q))
 })
 
+// The typed text as an option of its own, last. Not offered when an option already IS that
+// text (by value or by label): picking the listed one keeps its label and description.
+const freeOption = computed<SelectOption | undefined>(() => {
+  if (!props.freeEntry) return undefined
+  const text = search.value.trim()
+  if (!text || !(props.validate ? props.validate(text) : true)) return undefined
+  const t = fold(text)
+  if (results.value.some((o) => key(o.value) === text || fold(o.label) === t)) return undefined
+  return { value: text, label: text, dir: 'auto' }
+})
+
+// Everything the keyboard moves over, in order: the results, then the free entry. Indices into
+// this are what `active`, the option ids and `choose` use.
+const filtered = computed(() => (freeOption.value ? [...results.value, freeOption.value] : results.value))
+
 // Contiguous runs of one group, each rendered as a labelled role=group.
 const sections = computed(() => {
   const out: { group?: string; items: { o: SelectOption; i: number }[] }[] = []
-  filtered.value.forEach((o, i) => {
+  results.value.forEach((o, i) => {
     const last = out[out.length - 1]
     if (last && last.group === o.group) last.items.push({ o, i })
     else out.push({ group: o.group, items: [{ o, i }] })
@@ -300,7 +358,7 @@ function firstEnabled(): number {
 
 async function show(initial = '') {
   if (props.disabled) return
-  if (!props.load && !options.value.length) return
+  if (!props.load && !props.freeEntry && !options.value.length) return
   style.value = { top: '-9999px', left: '-9999px' }
   search.value = initial
   open.value = true
@@ -331,6 +389,8 @@ function choose(i: number) {
   const opt = filtered.value[i]
   if (!opt || isOff(opt)) return
   seen.set(key(opt.value), opt)
+  // A used free entry is spent: with `multiple` the list stays open, and would offer it again.
+  if (opt === freeOption.value) search.value = ''
   const v = coerce(opt.value)
   if (props.multiple) {
     const next = isSelected(opt) ? values.value.filter((x) => key(x) !== key(v)) : [...values.value, v]
@@ -343,6 +403,13 @@ function choose(i: number) {
   if (values.value.length && key(v) === key(values.value[0])) return
   emit('update:modelValue', v)
   emit('change')
+}
+
+function clear() {
+  if (props.disabled || !hasValue.value) return
+  emit('update:modelValue', props.multiple ? [] : null)
+  emit('change')
+  button.value?.focus()
 }
 
 function removeChip(v: Value) {
@@ -434,6 +501,15 @@ function onTriggerKey(e: KeyboardEvent) {
       if (props.multiple && values.value.length) {
         e.preventDefault()
         removeChip(values.value[values.value.length - 1])
+      } else if (props.clearable && hasValue.value && !open.value) {
+        e.preventDefault()
+        clear()
+      }
+      return
+    case 'Delete':
+      if (props.clearable && hasValue.value && !open.value) {
+        e.preventDefault()
+        clear()
       }
       return
   }
@@ -492,8 +568,8 @@ onBeforeUnmount(() => {
       :id="id"
       ref="button"
       type="button"
-      class="field flex items-center pr-9 text-start"
-      :class="[selectClass, multiple && chips.length && 'flex-wrap gap-1 py-1']"
+      class="field flex items-center text-start"
+      :class="[selectClass, multiple && chips.length && 'flex-wrap gap-1 py-1', showClear ? 'pr-14' : 'pr-9']"
       :disabled="disabled"
       role="combobox"
       aria-haspopup="listbox"
@@ -529,6 +605,13 @@ onBeforeUnmount(() => {
            takes the width of the widest one without measuring anything in script. -->
       <span v-else class="grid min-w-0 flex-1">
         <span
+          v-if="$slots.value && (singleOption || singleLabel)"
+          class="col-start-1 row-start-1 flex min-w-0 items-center gap-2 truncate"
+        >
+          <slot name="value" :option="singleOption" :label="singleLabel" />
+        </span>
+        <span
+          v-else
           class="col-start-1 row-start-1 truncate"
           :class="!singleLabel && 'text-[var(--text-subtle)]'"
           :dir="singleDir"
@@ -559,6 +642,20 @@ onBeforeUnmount(() => {
       <span v-if="multiple && chips.length === 0" class="text-[var(--text-subtle)]">
         {{ placeholder || '\u00a0' }}
       </span>
+    </button>
+
+    <!-- A sibling of the trigger, not inside it: buttons cannot nest. Out of the tab order
+         because Delete/Backspace on the trigger already clears; the pointer needs a target. -->
+    <button
+      v-if="showClear"
+      type="button"
+      tabindex="-1"
+      class="subtle absolute inset-y-0 right-8 my-auto grid size-5 place-items-center rounded hover:bg-[var(--surface-sunken)] hover:text-[var(--text)]"
+      aria-label="Clear"
+      title="Clear"
+      @click="clear"
+    >
+      <AppIcon name="x" class="size-3.5" />
     </button>
 
     <span
@@ -660,17 +757,24 @@ onBeforeUnmount(() => {
                 >
                   <AppIcon v-if="isSelected(o)" name="check" class="size-2.5" />
                 </span>
-                <span class="flex min-w-0 flex-1 flex-col">
-                  <span class="truncate" :dir="o.dir">{{ o.label }}</span>
-                  <span
-                    v-if="o.disabledReason || o.description"
-                    class="text-xs"
-                    :class="o.disabledReason ? 'subtle italic' : 'muted'"
-                  >
-                    {{ o.disabledReason || o.description }}
-                  </span>
+                <span v-if="$slots.option" class="flex min-w-0 flex-1 flex-col">
+                  <slot name="option" :option="o" :active="i === active" :selected="isSelected(o)" />
+                  <!-- The reason a row is off is the component's to say, whatever the row looks like. -->
+                  <span v-if="o.disabledReason" class="subtle text-xs italic">{{ o.disabledReason }}</span>
                 </span>
-                <span v-if="o.hint" class="subtle mt-0.5 shrink-0 font-mono text-xs tabular-nums">{{ o.hint }}</span>
+                <template v-else>
+                  <span class="flex min-w-0 flex-1 flex-col">
+                    <span class="truncate" :dir="o.dir">{{ o.label }}</span>
+                    <span
+                      v-if="o.disabledReason || o.description"
+                      class="text-xs"
+                      :class="o.disabledReason ? 'subtle italic' : 'muted'"
+                    >
+                      {{ o.disabledReason || o.description }}
+                    </span>
+                  </span>
+                  <span v-if="o.hint" class="subtle mt-0.5 shrink-0 font-mono text-xs tabular-nums">{{ o.hint }}</span>
+                </template>
                 <!-- The current choice is marked, the one thing a fixed list has that a combobox does not. -->
                 <AppIcon
                   v-if="!multiple && isSelected(o) && !isOff(o)"
@@ -680,15 +784,32 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div v-if="lookingUp && !filtered.length" class="subtle flex items-center gap-2 px-2.5 py-1.5 text-sm" role="status">
+            <div v-if="lookingUp && !results.length" class="subtle flex items-center gap-2 px-2.5 py-1.5 text-sm" role="status">
               <span class="size-3 animate-spin rounded-full border-2 border-current border-t-transparent" aria-hidden="true" />
               Searching…
             </div>
             <div v-else-if="lookupError" class="px-2.5 py-1.5 text-sm" role="alert" :style="{ color: 'var(--danger)' }">
               {{ lookupError }}
             </div>
-            <div v-else-if="!filtered.length" class="subtle px-2.5 py-1.5 text-sm" role="status">
-              {{ emptyText }}
+            <div v-else-if="!results.length" class="subtle px-2.5 py-1.5 text-sm" role="status">
+              <slot name="empty" :query="search.trim()">{{ emptyText }}</slot>
+            </div>
+
+            <div
+              v-if="freeOption"
+              :id="optionId(results.length)"
+              :data-active="results.length === active"
+              role="option"
+              :aria-selected="false"
+              class="mt-0.5 flex cursor-pointer items-center gap-2 rounded-lg border-t px-2.5 py-1.5 text-sm"
+              :class="results.length === active && 'bg-[var(--surface-sunken)]'"
+              :style="{ borderColor: results.length ? 'var(--border)' : 'transparent' }"
+              @mouseenter="active = results.length"
+              @mousedown.prevent
+              @click="choose(results.length)"
+            >
+              <AppIcon name="plus" class="subtle size-3.5 shrink-0" />
+              <span class="min-w-0 truncate">Use “<span class="font-medium" dir="auto">{{ freeOption.label }}</span>”</span>
             </div>
           </div>
         </div>

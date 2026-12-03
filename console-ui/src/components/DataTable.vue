@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T">
-import { computed, getCurrentInstance, useSlots, watch } from 'vue'
+import { computed, getCurrentInstance, useId, useSlots, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { RouteLocationRaw } from 'vue-router'
 import AppIcon from './AppIcon.vue'
@@ -36,7 +36,13 @@ import BaseButton from './BaseButton.vue'
  *   the check for "did this click land on a control?" found the row.
  * - **Sorting is the server's job.** A sortable header emits `sort` (and `update:sort`, so
  *   `v-model:sort` works); the table only draws the arrow. Sorting one cursor page in the
- *   browser would put the wrong rows in the right order.
+ *   browser would put the wrong rows in the right order. A list the server returns in ONE
+ *   order still says which: `sortable: { fixed: 'asc' }` draws the arrow and `aria-sort` on
+ *   that column with no button — a header that looks clickable and does nothing is worse
+ *   than one that is plainly a label.
+ * - **`caption` says how to read the list** ("Ordered by address A→Z; the time shown is not
+ *   the order"), between whatever sits above the table and its header, and is the table's
+ *   accessible description.
  * - **Selection is keys, not rows.** `v-model:selected` is a Set of `rowKey` values, so it
  *   survives a refetch that hands back new row objects. The header checkbox selects what is
  *   on this page — the only rows the person can see.
@@ -81,8 +87,10 @@ export interface Column {
    * The header becomes a button that emits `sort` with this column's key. `true` toggles
    * asc/desc; `'asc'` or `'desc'` is a column the server sorts only one way (A→Z, largest
    * first), so the arrow never promises a reversal the server will not do.
+   * `{ fixed: 'asc' | 'desc' }` is display only: the list IS in this order and cannot be
+   * re-sorted, so the arrow and `aria-sort` are drawn with no button and no focus stop.
    */
-  sortable?: boolean | 'asc' | 'desc'
+  sortable?: boolean | 'asc' | 'desc' | { fixed: 'asc' | 'desc' }
   /** One line with an ellipsis; the full text is the cell's tooltip. */
   truncate?: boolean
   /**
@@ -152,6 +160,8 @@ const props = withDefaults(
     compact?: boolean
     /** No card around it, for a table inside a card that already draws one. */
     plain?: boolean
+    /** One quiet line above the header on how to read the list (or the `#caption` slot). */
+    caption?: string
   }>(),
   {
     loading: false,
@@ -181,6 +191,8 @@ const selecting = defineModel<boolean>('selecting', { default: false })
 const expanded = defineModel<Set<Key>>('expanded', { default: () => new Set<Key>() })
 
 const slots = useSlots()
+const captionId = useId()
+const hasCaption = computed(() => !!props.caption || !!slots.caption)
 
 // Vue exposes which listeners are bound via the vnode props; a table without a row handler
 // must not pretend its rows are buttons.
@@ -300,13 +312,21 @@ function cellTitle(c: Column, row: T): string | undefined {
 }
 
 // ── sort ────────────────────────────────────────────────────────────────────
+/** The order a display-only column states, or undefined for a column that can be clicked. */
+function shownOrder(c: Column): 'asc' | 'desc' | undefined {
+  return typeof c.sortable === 'object' ? c.sortable.fixed : undefined
+}
+
 function ariaSort(c: Column): 'ascending' | 'descending' | 'none' | undefined {
   if (!c.sortable) return undefined
+  const shown = shownOrder(c)
+  if (shown) return shown === 'asc' ? 'ascending' : 'descending'
   if (props.sort?.key !== c.key) return 'none'
   return props.sort.dir === 'asc' ? 'ascending' : 'descending'
 }
 
 function toggleSort(c: Column) {
+  if (shownOrder(c)) return
   const fixed = c.sortable === 'asc' || c.sortable === 'desc' ? c.sortable : undefined
   if (fixed && props.sort?.key === c.key) return
   const dir: SortState['dir'] =
@@ -403,8 +423,23 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
   </div>
 
   <div v-else class="overflow-hidden" :class="!plain && 'card'">
+    <!-- Outside the scroller, so it stays readable on a table wider than the screen; tied to
+         the table as its description rather than a <caption>, which would scroll with it. -->
+    <div
+      v-if="hasCaption"
+      :id="captionId"
+      class="subtle border-b text-xs"
+      :class="compact ? 'px-3 py-1.5' : 'px-4 py-2'"
+      :style="{ borderColor: 'var(--border)' }"
+    >
+      <slot name="caption">{{ caption }}</slot>
+    </div>
     <div class="overflow-x-auto">
-      <table class="w-full text-sm" :aria-busy="loading || undefined">
+      <table
+        class="w-full text-sm"
+        :aria-busy="loading || undefined"
+        :aria-describedby="hasCaption ? captionId : undefined"
+      >
         <thead>
           <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
             <th v-if="checks" class="w-10 py-2.5 pl-4 pr-0">
@@ -427,8 +462,21 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
               :style="widthStyle(c)"
               :aria-sort="ariaSort(c)"
             >
+              <span
+                v-if="shownOrder(c)"
+                class="inline-flex items-center gap-1 text-[var(--text)]"
+                :title="shownOrder(c) === 'asc' ? 'The list is in this order, ascending' : 'The list is in this order, descending'"
+              >
+                {{ c.label }}
+                <AppIcon
+                  name="chevronDown"
+                  class="size-3 shrink-0"
+                  :class="shownOrder(c) === 'asc' && 'rotate-180'"
+                  aria-hidden="true"
+                />
+              </span>
               <button
-                v-if="c.sortable"
+                v-else-if="c.sortable"
                 type="button"
                 class="-mx-1 inline-flex items-center gap-1 rounded px-1 uppercase tracking-[inherit] transition hover:text-[var(--text)]"
                 :class="sort?.key === c.key && 'text-[var(--text)]'"
