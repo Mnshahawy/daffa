@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T">
-import { computed, getCurrentInstance, ref, useId, useSlots, watch } from 'vue'
+import { computed, ref, useId, useSlots, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { RouteLocationRaw } from 'vue-router'
 import AppIcon from './AppIcon.vue'
@@ -46,8 +46,9 @@ import BaseButton from './BaseButton.vue'
  *   that can change; a row may repeat across pages") behind an info button: hover shows it,
  *   a click or tap pins it open, and a screen reader hears it as part of the description.
  * - **A list whose default order no column shows** (registration order, an id) needs a way
- *   back to it once a header has been clicked. Bind `@reset-sort` and, while `sort` is set,
- *   the caption row offers "Default order" (or `defaultOrder`, naming it). It is its own
+ *   back to it once a header has been clicked. Bind `@reset-sort` and, while `sort` is set
+ *   (and is not `defaultSort`, for a default a column does show), the caption row offers
+ *   "Default order" (or `defaultOrder`, naming it). It is its own
  *   event rather than a null on `update:sort`: every `v-model:sort` written before this
  *   assumed a sort is always set. A third click on the header does NOT reset — a header
  *   that cycles through an invisible state cannot be learned by looking at it.
@@ -176,6 +177,21 @@ const props = withDefaults(
     captionHint?: string
     /** With `@reset-sort`: the name of the order a reset returns to. Default "Default order". */
     defaultOrder?: string
+    /**
+     * With `@reset-sort`: the order the list is in when nothing has been picked, when a column
+     * shows it (Address ↑). At that order the reset is hidden — it would do nothing.
+     */
+    defaultSort?: SortState | null
+    // The three listeners below are declared as props, not emits, because whether one is
+    // bound changes what the table draws (clickable rows, a Retry button, the reset), and
+    // only a declared prop is reactive. Read off the vnode, a listener bound conditionally
+    // (`@row="editable ? open : undefined"`) was never seen after the first render.
+    /** Bound: rows are buttons that call it (for rows that do something other than navigate). */
+    onRow?: (row: T) => void
+    /** Bound: the default error offers Retry. */
+    onRetry?: () => void
+    /** Bound: while `sort` is set and differs from `defaultSort`, the caption row offers a way back. */
+    onResetSort?: () => void
   }>(),
   {
     loading: false,
@@ -190,13 +206,8 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  row: [row: T]
-  /** Offered on the default error when bound: try the load again. */
-  retry: []
   sort: [sort: SortState]
   'update:sort': [sort: SortState]
-  /** Bound: while `sort` is set, the caption row offers a way back to the default order. */
-  'reset-sort': []
 }>()
 
 /** Selection is on while this is a Set (`v-model:selected`); `undefined` turns it off. */
@@ -211,12 +222,11 @@ const captionId = useId()
 const hasCaption = computed(() => !!props.caption || !!slots.caption || !!props.captionHint)
 const hintOpen = ref(false)
 
-// Vue exposes which listeners are bound via the vnode props; a table without a row handler
-// must not pretend its rows are buttons.
-const vnodeProps = computed(() => getCurrentInstance()?.vnode.props ?? {})
-const clickable = computed(() => !!vnodeProps.value.onRow)
-const retryable = computed(() => !!vnodeProps.value.onRetry)
-const canReset = computed(() => !!vnodeProps.value.onResetSort && !!props.sort)
+// A table without a row handler must not pretend its rows are buttons.
+const clickable = computed(() => !!props.onRow)
+const retryable = computed(() => !!props.onRetry)
+const sameSort = (a?: SortState | null, b?: SortState | null) => !!a && !!b && a.key === b.key && a.dir === b.dir
+const canReset = computed(() => !!props.onResetSort && !!props.sort && !sameSort(props.sort, props.defaultSort))
 // Selection is on while `selected` holds a Set; binding `undefined` turns it off, so a caller
 // can gate it (on a capability) without a second template branch.
 const selectable = computed(() => selected.value !== undefined)
@@ -405,7 +415,7 @@ function fromControl(e: Event): boolean {
 
 function activate(row: T) {
   if (expandable(row)) toggleExpand(row)
-  if (clickable.value) emit('row', row)
+  props.onRow?.(row)
 }
 
 // The stretched button's ::after covers the row, so clicks anywhere reach it; this catches
@@ -472,7 +482,7 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
         v-if="canReset"
         type="button"
         class="ms-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap hover:text-[var(--text)]"
-        @click="emit('reset-sort')"
+        @click="onResetSort?.()"
       >
         <AppIcon name="restart" class="size-3" />
         {{ defaultOrder ?? 'Default order' }}
@@ -563,7 +573,7 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
               <slot name="error" :error="error">
                 <div class="flex flex-wrap items-center gap-3">
                   <p class="text-sm" role="alert" :style="{ color: 'var(--danger)' }">{{ errorText(error) }}</p>
-                  <BaseButton v-if="retryable" size="xs" :loading="loading" @click="emit('retry')">Retry</BaseButton>
+                  <BaseButton v-if="retryable" size="xs" :loading="loading" @click="onRetry?.()">Retry</BaseButton>
                 </div>
               </slot>
             </td>
