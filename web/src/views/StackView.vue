@@ -12,13 +12,23 @@ import DeploymentLog from '@/components/DeploymentLog.vue'
 import StackEnvEditor from '@/components/StackEnvEditor.vue'
 import StackSecretsEditor from '@/components/StackSecretsEditor.vue'
 import MetricPanel from '@/components/MetricPanel.vue'
-import { AppIcon } from '@mnshahawy/daffa-console-ui'
-import { BaseButton } from '@mnshahawy/daffa-console-ui'
-import { CopyButton } from '@mnshahawy/daffa-console-ui'
-import { EmptyState } from '@mnshahawy/daffa-console-ui'
-import { PageHeader } from '@mnshahawy/daffa-console-ui'
-import { Select } from '@mnshahawy/daffa-console-ui'
-import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import {
+  AppIcon,
+  BaseButton,
+  CopyButton,
+  DataTable,
+  DetailHeader,
+  EmptyState,
+  Select,
+  StatusPill,
+  Tabs,
+  defineColumns,
+  query,
+  useQueryState,
+  type Fact,
+  type Status,
+  type Tab as PageTab,
+} from '@mnshahawy/daffa-console-ui'
 import { Cap } from '@/lib/caps'
 import { confirm } from '@mnshahawy/daffa-console-ui'
 import { ago, absolute, actionLabel, duration, shortSha } from '@/lib/format'
@@ -36,40 +46,52 @@ const busy = ref(false)
 // Tabs, because this page had become one long scroll: actions, log, services, metrics, variables,
 // auto-deploy and history stacked on top of each other, and the thing you came for was always
 // somewhere below the fold.
-type Tab = 'overview' | 'containers' | 'deployments' | 'compose' | 'environment' | 'secrets' | 'settings'
-const tab = ref<Tab>('overview')
+//
+// The open tab lives in the URL (?tab=deployments). It used to be page state, so a reload — or the
+// link you pasted to a colleague saying "look at the environment" — always landed on Overview.
+const TABS = ['overview', 'containers', 'deployments', 'compose', 'environment', 'secrets', 'settings'] as const
+const qs = useQueryState({ tab: query.oneOf(TABS, 'overview') })
+const tab = qs.tab
 // The Containers tab embeds ContainerPanel, which reads container inspect/logs/stats — a
 // DIFFERENT capability (containers.view) from the stacks.view that opens this page. The server
 // enforces it regardless, but showing a tab that silently 403s (and an "Open full page" link the
 // router would bounce) is a discourtesy every other tab here avoids by staying in the stack's own
 // capability. Hide it unless the viewer can actually use it.
-const tabs = computed<{ id: Tab; label: string }[]>(() => {
-  const list: { id: Tab; label: string }[] = [{ id: 'overview', label: 'Overview' }]
-  if (session.can(Cap.ContainersView, stack.value?.env_id)) {
-    list.push({ id: 'containers', label: 'Containers' })
-  }
-  list.push({ id: 'deployments', label: 'Deployments' })
-  // Inline stacks store their compose in Daffa, so it is editable here. Git-backed stacks
-  // edit theirs in the repo, so the tab would be a dead end for them — hide it.
-  if (stack.value?.source_kind === 'inline') {
-    list.push({ id: 'compose', label: 'Compose' })
-  }
-  list.push({ id: 'environment', label: 'Environment' })
-  // File secrets are a Swarm-only feature (they become raft secrets). A compose file: secret can't
-  // mount through the runner, so the tab would be a dead end — compose stacks use secret env vars.
-  if (stack.value?.engine === 'swarm') {
-    list.push({ id: 'secrets', label: 'Secrets' })
-  }
-  list.push({ id: 'settings', label: 'Settings' })
-  return list
-})
+//
+// Inline stacks store their compose in Daffa, so it is editable here; git-backed stacks edit theirs
+// in the repo, so the Compose tab would be a dead end for them. File secrets are Swarm-only (they
+// become raft secrets; a compose `file:` secret cannot mount through the runner), so compose stacks
+// get no Secrets tab. A hidden tab named in the URL falls back to Overview.
+const tabs = computed<PageTab[]>(() => [
+  { key: 'overview', label: 'Overview' },
+  {
+    key: 'containers',
+    label: 'Containers',
+    hidden: !session.can(Cap.ContainersView, stack.value?.env_id),
+  },
+  // The count says there is history before you open it — and a deploy that is running right now
+  // is the one number on this strip worth colouring.
+  {
+    key: 'deployments',
+    label: 'Deployments',
+    count: deployments.value?.length || undefined,
+    badgeTone: live.value ? 'accent' : undefined,
+  },
+  { key: 'compose', label: 'Compose', hidden: stack.value?.source_kind !== 'inline' },
+  { key: 'environment', label: 'Environment' },
+  { key: 'secrets', label: 'Secrets', hidden: stack.value?.engine !== 'swarm' },
+  { key: 'settings', label: 'Settings' },
+])
 
-const { data, isLoading } = useQuery({
+const { data, isLoading, error } = useQuery({
   queryKey: ['stack', () => id.value],
   queryFn: () => daffa.stack(id.value),
   // While a deploy is running the state changes underneath us; poll until it settles.
   refetchInterval: () => (busy.value ? 2000 : false),
 })
+
+// A 404 is "no such stack", said plainly; only anything else is a failure worth its message.
+const failed = computed(() => !!error.value && !(error.value instanceof ApiError && error.value.status === 404))
 
 const { data: deployments } = useQuery({
   queryKey: ['deployments', 'stack', () => id.value],
@@ -494,13 +516,57 @@ async function switchToGit() {
   }
 }
 
-const stateLabel: Record<string, string> = {
-  running: 'Running',
-  partial: 'Partially running',
-  stopped: 'Stopped',
-  not_deployed: 'Not deployed',
-  unreachable: 'Cluster unreachable',
+// What is running, as a pill beside the name — "is it up?" is the first question anybody opens
+// this page to answer, and it used to be a line of grey text under the title, the same weight as
+// the group name.
+const runtimeStatus: Record<string, Status> = {
+  running: { tone: 'success', label: 'Running' },
+  partial: { tone: 'warn', label: 'Partially running' },
+  stopped: { tone: 'neutral', label: 'Stopped' },
+  not_deployed: { tone: 'neutral', label: 'Not deployed' },
+  unreachable: { tone: 'danger', label: 'Cluster unreachable' },
 }
+const headerStatuses = computed<Status[]>(() => {
+  const st = status.value?.state
+  if (!st) return []
+  return [runtimeStatus[st] ?? { tone: 'neutral', label: st }]
+})
+
+// The engine, said out loud. The entity is called a stack, and until the redesign nothing anywhere
+// told you that what actually ran was `docker compose` and never `docker stack`.
+const headerFacts = computed<Fact[]>(() => {
+  const s = stack.value
+  if (!s) return []
+  const f: Fact[] = [{ label: 'Engine', value: s.engine_label, mono: true }]
+  if (s.group_name) f.push({ label: 'Group', value: s.group_name })
+  f.push(
+    s.source_kind === 'git'
+      ? { label: 'Source', key: 'source', value: `${s.git_url}${s.git_ref ? ` @ ${s.git_ref}` : ''}`, mono: true }
+      : { label: 'Source', key: 'source', value: 'inline compose file' },
+  )
+  // A date says when; only the commit says what.
+  if (s.deployed_commit) {
+    f.push({ label: 'Live', value: shortSha(s.deployed_commit), mono: true, copy: s.deployed_commit, title: s.deployed_commit })
+  }
+  return f
+})
+
+const serviceColumns = defineColumns([
+  { key: 'state', label: 'State', width: '9.5rem' },
+  { key: 'name', label: 'Service', width: '14rem', primary: true },
+  { key: 'image', label: 'Image', width: 'stretch', mono: true },
+])
+
+// Every row is a LINK to a page of its own: a failed deploy has a URL you can send to somebody,
+// instead of being a selection inside this page.
+const deploymentColumns = defineColumns([
+  { key: 'outcome', label: 'Outcome', width: '9.5rem' },
+  { key: 'action', label: 'Action', width: 'stretch', link: true, primary: true },
+  { key: 'commit', label: 'Commit', width: '7rem', hideBelow: 'md', mono: true },
+  { key: 'trigger', label: 'Trigger', width: '8rem', hideBelow: 'sm' },
+  { key: 'took', label: 'Took', align: 'end', width: '6rem', mono: true },
+  { key: 'started', label: 'Started', align: 'end', width: '8rem' },
+])
 
 function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): string {
   if (d.trigger_kind === 'webhook') return 'push'
@@ -510,10 +576,53 @@ function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): str
 </script>
 
 <template>
-  <div v-if="isLoading" class="muted text-sm">Loading…</div>
+  <!-- The page's shape while it loads (no kit skeleton block exists yet; same bars DataTable draws). -->
+  <div v-if="isLoading" aria-busy="true">
+    <div class="mb-6 space-y-2">
+      <div class="animate-pulse rounded bg-[var(--surface-sunken)] h-3 w-16" />
+      <div class="animate-pulse rounded bg-[var(--surface-sunken)] h-6 w-56" />
+      <div class="animate-pulse rounded bg-[var(--surface-sunken)] h-3 w-80" />
+    </div>
+    <div class="animate-pulse rounded bg-[var(--surface-sunken)] h-48 w-full" />
+  </div>
 
-  <div v-else-if="stack">
-    <PageHeader :title="stack.name" :crumbs="[{ label: 'Stacks', to: { name: 'stacks' } }]">
+  <!-- A stack id that names nothing (deleted, or a stale link) used to render a blank page: the
+       loading line went away and nothing replaced it. -->
+  <EmptyState
+    v-else-if="!stack"
+    icon="layers"
+    :title="failed ? 'This stack could not be loaded' : 'No such stack'"
+    :body="
+      failed
+        ? (error as Error).message
+        : 'It may have been deleted, or the link points at another Daffa. Stacks are listed per cluster — check the one selected in the sidebar.'
+    "
+  >
+    <template #action>
+      <BaseButton size="sm" :to="{ name: 'stacks' }">All stacks</BaseButton>
+    </template>
+  </EmptyState>
+
+  <div v-else>
+    <DetailHeader
+      :title="stack.name"
+      :crumbs="[{ label: 'Stacks', to: { name: 'stacks' } }]"
+      :statuses="headerStatuses"
+      :facts="headerFacts"
+    >
+      <!-- A git stack has no Compose tab (its file lives in the repo), so this is the way to read
+           the resolved file back without leaving for the repo host. -->
+      <template #facts>
+        <button
+          v-if="stack.source_kind === 'git' && sourceYaml"
+          class="inline-flex items-center gap-1 text-xs transition hover:text-[var(--accent-text)]"
+          @click="showSource = true"
+        >
+          <AppIcon name="file" class="size-3" />
+          View source
+        </button>
+      </template>
+
       <!--
         Actions come from the SERVER's list, not from one written here. Compose can stop a stack and
         swarm cannot, so a hardcoded row of five buttons would ship two dead ones the day a swarm
@@ -569,36 +678,7 @@ function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): str
           </button>
         </DropdownMenu>
       </template>
-    </PageHeader>
-
-    <!--
-      The engine, said out loud. This is the whole point of the redesign: the entity is called a
-      stack, and until now nothing anywhere told you that what actually ran was `docker compose`
-      and never `docker stack`. You had to read the source to find out.
-    -->
-    <div class="-mt-3 mb-5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
-      <span
-        class="subtle rounded-md border px-1.5 py-0.5 font-mono text-[10px]"
-        :style="{ borderColor: 'var(--border)' }"
-      >
-        {{ stack.engine_label }}
-      </span>
-      <span v-if="status" class="muted">{{ stateLabel[status.state] ?? status.state }}</span>
-      <span v-if="stack.group_name" class="muted">{{ stack.group_name }}</span>
-      <span v-if="stack.deployed_commit" class="subtle font-mono">
-        live: {{ shortSha(stack.deployed_commit) }}
-      </span>
-      <!-- A git stack has no Compose tab (its file lives in the repo), so this is the way to read
-           the resolved file back without leaving for the repo host. -->
-      <button
-        v-if="stack.source_kind === 'git' && sourceYaml"
-        class="inline-flex items-center gap-1 transition hover:text-[var(--accent-text)]"
-        @click="showSource = true"
-      >
-        <AppIcon name="file" class="size-3" />
-        View source
-      </button>
-    </div>
+    </DetailHeader>
 
     <!-- A broken source is the one time the editor matters most, so it must not hide it. -->
     <p
@@ -651,29 +731,11 @@ function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): str
       {{ w.text }}
     </div>
 
-    <!-- Tabs. The strip scrolls sideways on a phone rather than wrapping — seven tabs stacked
-         two-deep stop reading as one row of tabs. -->
-    <div class="mb-5 flex gap-1 overflow-x-auto" role="tablist">
-      <button
-        v-for="t in tabs"
-        :key="t.id"
-        role="tab"
-        :aria-selected="tab === t.id"
-        class="shrink-0 whitespace-nowrap rounded-[var(--radius-control)] px-3 py-1.5 text-sm transition"
-        :class="tab === t.id ? 'font-medium' : 'muted hover:text-[var(--text)]'"
-        :style="
-          tab === t.id
-            ? { background: 'var(--accent-soft)', color: 'var(--accent-text)' }
-            : undefined
-        "
-        @click="tab = t.id"
-      >
-        {{ t.label }}
-      </button>
-    </div>
-
+    <!-- Panels stay mounted once opened, so going to Deployments and back does not throw away a
+         half-edited environment — that used to be lost the moment you looked at another tab. -->
+    <Tabs v-model="tab" :tabs="tabs" label="Stack">
     <!-- ── Overview ────────────────────────────────────────────────────────────── -->
-    <template v-if="tab === 'overview'">
+    <template #overview>
       <!--
         The most recent deploy, live or finished. It STAYS after the run ends — that is the entire
         point of this panel. It used to be shown only while a deploy was in flight, so the output
@@ -715,47 +777,26 @@ function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): str
           Services
         </div>
 
-        <div class="overflow-x-auto">
-          <table class="w-full text-sm">
-            <thead>
-              <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-                <th class="eyebrow px-4 py-2 text-left font-medium">State</th>
-                <th class="eyebrow py-2 pr-4 text-left font-medium">Service</th>
-                <th class="eyebrow py-2 pr-4 text-left font-medium">Image</th>
-              </tr>
-            </thead>
-
-            <tbody>
-              <tr
-                v-for="svc in status.services"
-                :key="svc.name"
-                class="border-b last:border-0"
-                :style="{ borderColor: 'var(--border)' }"
-              >
-                <td class="px-4 py-3">
-                  <StatusPill :status="containerStatus(svc.state, svc.status)" />
-                  <div v-if="containerUptime(svc.status)" class="subtle mt-1 text-xs">
-                    up {{ containerUptime(svc.status) }}
-                  </div>
-                </td>
-
-                <td class="py-3 pr-4 font-medium">{{ svc.name }}</td>
-
-                <td class="muted py-3 pr-4 font-mono text-xs">
-                  {{ svc.declared }}
-                  <!-- A running image that differs from the declared one is the drift you most want
-                       to see; spell it out rather than leaving it to be noticed. -->
-                  <span
-                    v-if="svc.running && svc.running !== svc.declared"
-                    :style="{ color: 'var(--warn)' }"
-                  >
-                    (running {{ svc.running }})
-                  </span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <DataTable plain :columns="serviceColumns" :rows="status.services" :row-key="(svc) => svc.name">
+          <template #cell-state="{ row: svc }">
+            <StatusPill :status="containerStatus(svc.state, svc.status)" />
+            <div v-if="containerUptime(svc.status)" class="subtle mt-1 text-xs">
+              up {{ containerUptime(svc.status) }}
+            </div>
+          </template>
+          <template #cell-image="{ row: svc }">
+            <span class="muted break-all text-xs">{{ svc.declared }}</span>
+            <!-- A running image that differs from the declared one is the drift you most want to
+                 see; spell it out rather than leaving it to be noticed. -->
+            <span
+              v-if="svc.running && svc.running !== svc.declared"
+              class="block text-xs"
+              :style="{ color: 'var(--warn)' }"
+            >
+              running {{ svc.running }}
+            </span>
+          </template>
+        </DataTable>
       </div>
 
       <!-- The stack's resource use: its containers, SUMMED at each instant. A stack using 40% is
@@ -770,7 +811,7 @@ function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): str
     <!-- ── Deployments ─────────────────────────────────────────────────────────── -->
     <!-- Containers: the container page's surface, embedded — pick a container, get its
          stats, logs and shell without leaving the stack. -->
-    <template v-else-if="tab === 'containers'">
+    <template #containers>
       <EmptyState
         v-if="!containerOptions.length"
         icon="box"
@@ -796,8 +837,10 @@ function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): str
             Open full page
           </RouterLink>
         </div>
+        <!-- Only while this tab is open: the panel holds live streams (stats, logs, a shell), and
+             a hidden one would keep them running behind the Environment editor. -->
         <ContainerPanel
-          v-if="currentContainer"
+          v-if="currentContainer && tab === 'containers'"
           :key="currentContainer.container"
           :env="stack!.env_id"
           :id="currentContainer.container"
@@ -806,7 +849,7 @@ function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): str
       </template>
     </template>
 
-    <template v-else-if="tab === 'deployments'">
+    <template #deployments>
       <EmptyState
         v-if="!deployments?.length"
         icon="rocket"
@@ -814,67 +857,39 @@ function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): str
         body="Every attempt — by hand, by push, or by rollback — is kept here with the output it produced, so the deploy that failed last night is still readable this morning. Press Deploy to run the first one."
       />
 
-      <div v-else class="surface overflow-x-auto rounded-[var(--radius-card)]">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">Outcome</th>
-              <th class="eyebrow py-2 pr-4 text-left font-medium">Action</th>
-              <th class="eyebrow hidden py-2 pr-4 text-left font-medium md:table-cell">Commit</th>
-              <th class="eyebrow hidden py-2 pr-4 text-left font-medium sm:table-cell">Trigger</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Took</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Started</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            <!-- Every row is a LINK to a page of its own. That is the fix: a failed deploy now has
-                 a URL you can send to somebody, instead of being a selection inside this page. -->
-            <tr
-              v-for="d in deployments"
-              :key="d.id"
-              class="border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
-              :style="{ borderColor: 'var(--border)' }"
-            >
-              <td class="px-4 py-3">
-                <StatusPill :status="deploymentStatus(d.status, d.exit_code)" />
-              </td>
-
-              <td class="py-3 pr-4">
-                <RouterLink
-                  :to="{ name: 'deployment', params: { id: d.id } }"
-                  class="font-medium transition hover:text-[var(--accent-text)]"
-                >
-                  {{ actionLabel(d.action) }}
-                </RouterLink>
-              </td>
-
-              <td class="subtle hidden py-3 pr-4 font-mono text-xs md:table-cell">
-                <span v-if="d.commit_sha" :title="d.commit_subject">
-                  {{ shortSha(d.commit_sha) }}
-                </span>
-                <span v-else>—</span>
-              </td>
-
-              <td class="muted hidden py-3 pr-4 text-xs sm:table-cell">{{ triggeredBy(d) }}</td>
-
-              <td class="subtle py-3 pr-4 text-right font-mono text-xs">
-                {{ duration(d) || '—' }}
-              </td>
-
-              <td class="py-3 pr-4 text-right">
-                <time class="subtle text-xs whitespace-nowrap" :title="absolute(d.started_at)">
-                  {{ ago(d.started_at) }}
-                </time>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <DataTable
+        v-else
+        :columns="deploymentColumns"
+        :rows="deployments"
+        :row-key="(d) => d.id"
+        :row-to="(d) => ({ name: 'deployment', params: { id: d.id } })"
+      >
+        <template #cell-outcome="{ row: d }">
+          <StatusPill :status="deploymentStatus(d.status, d.exit_code)" />
+        </template>
+        <template #cell-action="{ row: d }">{{ actionLabel(d.action) }}</template>
+        <template #cell-commit="{ row: d }">
+          <span v-if="d.commit_sha" class="subtle text-xs" :title="d.commit_subject">
+            {{ shortSha(d.commit_sha) }}
+          </span>
+          <span v-else class="subtle">—</span>
+        </template>
+        <template #cell-trigger="{ row: d }">
+          <span class="muted text-xs">{{ triggeredBy(d) }}</span>
+        </template>
+        <template #cell-took="{ row: d }">
+          <span class="subtle text-xs">{{ duration(d) || '—' }}</span>
+        </template>
+        <template #cell-started="{ row: d }">
+          <time class="subtle whitespace-nowrap text-xs" :title="absolute(d.started_at)">
+            {{ ago(d.started_at) }}
+          </time>
+        </template>
+      </DataTable>
     </template>
 
     <!-- ── Compose (inline stacks) ─────────────────────────────────────────────── -->
-    <template v-else-if="tab === 'compose'">
+    <template #compose>
       <div class="surface rounded-[var(--radius-card)] p-5">
         <div class="flex items-start justify-between gap-3">
           <div>
@@ -926,7 +941,7 @@ function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): str
     </template>
 
     <!-- ── Environment ─────────────────────────────────────────────────────────── -->
-    <template v-else-if="tab === 'environment'">
+    <template #environment>
       <StackEnvEditor
         :stack-id="id"
         :can-write="session.can(Cap.StacksEdit, stack.env_id)"
@@ -936,7 +951,7 @@ function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): str
     </template>
 
     <!-- ── Secrets ─────────────────────────────────────────────────────────────── -->
-    <template v-else-if="tab === 'secrets'">
+    <template #secrets>
       <StackSecretsEditor
         :stack-id="id"
         :can-write="session.can(Cap.StacksEdit, stack.env_id)"
@@ -946,7 +961,7 @@ function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): str
     </template>
 
     <!-- ── Settings ────────────────────────────────────────────────────────────── -->
-    <template v-else>
+    <template #settings>
       <AutoDeployPanel
         v-if="stack.source_kind === 'git'"
         :stack="stack"
@@ -1054,6 +1069,7 @@ function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): str
         </BaseButton>
       </div>
     </template>
+    </Tabs>
 
     <!-- ── Source preview (git stacks) ─────────────────────────────────────────────
          The resolved compose file the deploy would ship, read-only, in a modal. -->

@@ -8,14 +8,22 @@ import { Cap } from '@/lib/caps'
 import { toast } from '@mnshahawy/daffa-console-ui'
 import { ago, shortSha } from '@/lib/format'
 import { stackStatus } from '@/lib/status'
-import { AppIcon } from '@mnshahawy/daffa-console-ui'
-import { BaseButton } from '@mnshahawy/daffa-console-ui'
-import { ComboBox } from '@mnshahawy/daffa-console-ui'
-import { EmptyState } from '@mnshahawy/daffa-console-ui'
-import { PageHeader } from '@mnshahawy/daffa-console-ui'
-import { Select } from '@mnshahawy/daffa-console-ui'
-import { SearchInput } from '@mnshahawy/daffa-console-ui'
-import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import {
+  AppIcon,
+  BaseButton,
+  ComboBox,
+  DataTable,
+  EmptyState,
+  FilterBar,
+  PageHeader,
+  SearchInput,
+  Select,
+  StatusPill,
+  Tabs,
+  defineColumns,
+  query,
+  useQueryState,
+} from '@mnshahawy/daffa-console-ui'
 import ComposeImages from '@/components/ComposeImages.vue'
 
 const session = useSession()
@@ -28,10 +36,22 @@ const { data: stacks, isLoading } = useQuery({ queryKey: ['stacks'], queryFn: da
 // actions would target the wrong daemon.
 const mine = computed(() => (stacks.value ?? []).filter((s) => s.env_id === session.envId))
 
-const filter = ref('')
+// The search lives in the URL, so a reload keeps it and a pasted link shows the same rows.
+const qs = useQueryState({ q: query.string() })
+const filter = qs.q
 // The inline-compose editor has two tabs: the raw file, and an Images view that lists the
 // compose file's images and validates new tags against the registry. See ComposeImages.vue.
-const yamlTab = ref<'editor' | 'images'>('editor')
+const yamlTab = ref('editor')
+
+// Fixed widths, shared by every group's table, so Status and Last deploy line up from one
+// group to the next instead of each table sizing itself to its own contents.
+const columns = defineColumns([
+  { key: 'status', label: 'Status', width: '9.5rem' },
+  { key: 'name', label: 'Stack', width: 'stretch', link: true, primary: true },
+  { key: 'live', label: 'Live', width: '7rem', hideBelow: 'md', mono: true },
+  { key: 'deployed', label: 'Last deploy', align: 'end', width: '8rem' },
+])
+const stackTo = (s: Stack) => ({ name: 'stack', params: { id: s.id } })
 const shown = computed(() => {
   const q = filter.value.trim().toLowerCase()
   if (!q) return mine.value
@@ -184,12 +204,6 @@ const create = useMutation({
       :count="stacks ? (filter ? `${shown.length} of ${mine.length}` : mine.length) : undefined"
     >
       <template #actions>
-        <SearchInput
-          v-if="mine.length"
-          v-model="filter"
-          placeholder="Name or repository…"
-          class="w-full sm:w-64"
-        />
         <BaseButton
           v-if="session.can(Cap.StacksEdit)"
           :intent="adding ? 'secondary' : 'primary'"
@@ -328,44 +342,38 @@ const create = useMutation({
       </template>
 
       <div v-else>
-        <div class="mb-1.5 flex gap-4 text-sm" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="yamlTab === 'editor'"
-            :class="yamlTab === 'editor' ? 'font-medium' : 'muted hover:text-[var(--text)]'"
-            @click="yamlTab = 'editor'"
-          >
-            Compose file
-          </button>
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="yamlTab === 'images'"
-            :class="yamlTab === 'images' ? 'font-medium' : 'muted hover:text-[var(--text)]'"
-            @click="yamlTab = 'images'"
-          >
-            Images
-          </button>
-        </div>
-        <textarea
-          v-show="yamlTab === 'editor'"
-          id="s-yaml"
-          v-model="form.inline_yaml"
-          rows="10"
-          spellcheck="false"
-          class="field font-mono text-xs"
-          data-cursor="text"
-        />
-        <!-- Remounts on switch, so it always parses the current editor contents. Apply hands the
-             rewritten YAML straight back into the form. -->
-        <ComposeImages
-          v-if="yamlTab === 'images'"
-          :env-id="session.envId"
-          :yaml="form.inline_yaml"
-          :can-edit="session.can(Cap.StacksEdit, session.envId)"
-          @applied="form.inline_yaml = $event"
-        />
+        <!-- unmount: the Images panel parses the editor's contents when it mounts, so it must be
+             rebuilt on every visit to show the file as it is now. Apply hands the rewritten
+             YAML straight back into the form. -->
+        <Tabs
+          v-model="yamlTab"
+          :tabs="[
+            { key: 'editor', label: 'Compose file' },
+            { key: 'images', label: 'Images' },
+          ]"
+          label="Inline compose file"
+          unmount
+        >
+          <template #editor>
+            <textarea
+              id="s-yaml"
+              v-model="form.inline_yaml"
+              aria-label="Compose file"
+              rows="10"
+              spellcheck="false"
+              class="field font-mono text-xs"
+              data-cursor="text"
+            />
+          </template>
+          <template #images>
+            <ComposeImages
+              :env-id="session.envId"
+              :yaml="form.inline_yaml"
+              :can-edit="session.can(Cap.StacksEdit, session.envId)"
+              @applied="form.inline_yaml = $event"
+            />
+          </template>
+        </Tabs>
       </div>
 
       <BaseButton type="submit" intent="primary" size="md" :loading="create.isPending.value">
@@ -373,7 +381,13 @@ const create = useMutation({
       </BaseButton>
     </form>
 
-    <p v-if="isLoading" class="muted text-sm">Loading…</p>
+    <FilterBar v-if="mine.length" :active="!!filter" @clear="qs.$reset()">
+      <template #search>
+        <SearchInput v-model="filter" placeholder="Name, repository, or group…" />
+      </template>
+    </FilterBar>
+
+    <DataTable v-if="isLoading" :columns="columns" :rows="[]" :row-key="() => ''" loading />
 
     <EmptyState
       v-else-if="!mine.length && !adding"
@@ -394,21 +408,25 @@ const create = useMutation({
       </template>
     </EmptyState>
 
-    <p v-else-if="mine.length && !shown.length" class="muted text-sm">
-      No stacks match “{{ filter }}”.
-    </p>
+    <EmptyState
+      v-else-if="mine.length && !shown.length"
+      icon="search"
+      title="No stacks match"
+      :body="`Nothing here has “${filter}” in its name, repository, or group.`"
+    >
+      <template #action>
+        <BaseButton size="sm" @click="qs.$reset()">Clear the search</BaseButton>
+      </template>
+    </EmptyState>
 
     <div v-else-if="shown.length" class="space-y-4">
-      <div
-        v-for="g in grouped"
-        :key="g.name || '_'"
-        class="surface overflow-x-auto rounded-[var(--radius-card)]"
-      >
+      <div v-for="g in grouped" :key="g.name || '_'" class="card overflow-hidden">
         <!-- Ungrouped stacks get no heading at all. A group called "Other" is a group nobody
              chose, and it makes the ungrouped case look like a decision. -->
         <button
           v-if="g.name"
-          class="flex w-full items-center gap-2 border-b px-4 py-2.5 text-left text-sm font-medium transition hover:bg-[var(--surface-sunken)]"
+          class="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm font-medium transition hover:bg-[var(--surface-sunken)]"
+          :class="!collapsed.has(g.name) && 'border-b'"
           :style="{ borderColor: 'var(--border)' }"
           :aria-expanded="!collapsed.has(g.name)"
           @click="toggle(g.name)"
@@ -422,76 +440,55 @@ const create = useMutation({
           <span class="subtle font-mono text-xs font-normal">{{ g.stacks.length }}</span>
         </button>
 
-        <table v-if="!collapsed.has(g.name)" class="w-full text-sm">
-          <!-- Columns get headers. They did not before, which meant a column of numbers with
-               nothing anywhere on the page to say what they counted. -->
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">Status</th>
-              <th class="eyebrow py-2 pr-4 text-left font-medium">Stack</th>
-              <th class="eyebrow hidden py-2 pr-4 text-left font-medium md:table-cell">Live</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Last deploy</th>
-            </tr>
-          </thead>
+        <!-- The whole row opens the stack — it used to be only the name, a target a few
+             characters wide on a row the width of the screen. -->
+        <DataTable
+          v-if="!collapsed.has(g.name)"
+          plain
+          :columns="columns"
+          :rows="g.stacks"
+          :row-key="(s) => s.id"
+          :row-to="stackTo"
+        >
+          <!-- The status column Portainer never shipped. Over there a healthy stack shows
+               nothing at all, and you cannot sort or filter by state. -->
+          <template #cell-status="{ row: s }">
+            <StatusPill :status="stackStatus(s)" />
+          </template>
 
-          <tbody>
-            <tr
-              v-for="s in g.stacks"
-              :key="s.id"
-              class="border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
-              :style="{ borderColor: 'var(--border)' }"
-            >
-              <!-- The status column Portainer never shipped. Over there a healthy stack shows
-                   nothing at all, and you cannot sort or filter by state. -->
-              <td class="px-4 py-3">
-                <StatusPill :status="stackStatus(s)" />
-              </td>
+          <template #cell-name="{ row: s }">
+            <span class="inline-flex flex-wrap items-center gap-2">
+              {{ s.name }}
+              <!-- The engine, on every row. The entity is called a stack, and nothing anywhere
+                   used to say that what actually ran was `docker compose` and never
+                   `docker stack`. -->
+              <span
+                class="subtle rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-normal"
+                :style="{ borderColor: 'var(--border)' }"
+              >
+                {{ s.engine_label }}
+              </span>
+            </span>
+            <span class="subtle mt-0.5 block break-all font-mono text-xs font-normal">
+              <template v-if="s.source_kind === 'git'">
+                {{ s.git_url }}<span v-if="s.git_ref"> @ {{ s.git_ref }}</span>
+              </template>
+              <template v-else>inline compose file</template>
+            </span>
+          </template>
 
-              <td class="py-3 pr-4">
-                <div class="flex flex-wrap items-center gap-2">
-                  <RouterLink
-                    :to="{ name: 'stack', params: { id: s.id } }"
-                    class="font-medium transition hover:text-[var(--accent-text)]"
-                  >
-                    {{ s.name }}
-                  </RouterLink>
+          <!-- What is actually live. A date says when; only the commit says what. -->
+          <template #cell-live="{ row: s }">
+            <span class="subtle text-xs">{{ shortSha(s.deployed_commit) || '—' }}</span>
+          </template>
 
-                  <!-- The engine, on every row. The entity is called a stack, and nothing
-                       anywhere used to say that what actually ran was `docker compose` and
-                       never `docker stack`. -->
-                  <span
-                    class="subtle rounded-md border px-1.5 py-0.5 font-mono text-[10px]"
-                    :style="{ borderColor: 'var(--border)' }"
-                  >
-                    {{ s.engine_label }}
-                  </span>
-                </div>
-
-                <!-- break-all, not truncate: the table lays out automatically, so a nowrap URL
-                     sets the column's minimum width and truncate never engages — the whole
-                     table just grows past a phone viewport instead. -->
-                <div class="subtle mt-0.5 break-all font-mono text-xs">
-                  <template v-if="s.source_kind === 'git'">
-                    {{ s.git_url }}<span v-if="s.git_ref"> @ {{ s.git_ref }}</span>
-                  </template>
-                  <template v-else>inline compose file</template>
-                </div>
-              </td>
-
-              <!-- What is actually live. A date says when; only the commit says what. -->
-              <td class="subtle hidden py-3 pr-4 font-mono text-xs md:table-cell">
-                {{ shortSha(s.deployed_commit) || '—' }}
-              </td>
-
-              <td class="py-3 pr-4 text-right">
-                <time v-if="s.deployed_at" class="subtle text-xs" :title="s.deployed_at">
-                  {{ ago(s.deployed_at) }}
-                </time>
-                <span v-else class="subtle text-xs">—</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+          <template #cell-deployed="{ row: s }">
+            <time v-if="s.deployed_at" class="subtle text-xs" :title="s.deployed_at">
+              {{ ago(s.deployed_at) }}
+            </time>
+            <span v-else class="subtle text-xs">—</span>
+          </template>
+        </DataTable>
       </div>
     </div>
   </div>

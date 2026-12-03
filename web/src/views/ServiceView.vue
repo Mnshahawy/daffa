@@ -8,9 +8,20 @@ import { useSession } from '@/stores/session'
 import { Cap } from '@/lib/caps'
 import { confirm } from '@mnshahawy/daffa-console-ui'
 import { serviceStatus, taskStatus } from '@/lib/status'
-import { PageHeader } from '@mnshahawy/daffa-console-ui'
-import { BaseButton } from '@mnshahawy/daffa-console-ui'
-import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import {
+  BaseButton,
+  DataTable,
+  DetailHeader,
+  FilterBar,
+  FilterField,
+  Select,
+  StatusPill,
+  Tabs,
+  defineColumns,
+  query,
+  useQueryState,
+  type SelectOption,
+} from '@mnshahawy/daffa-console-ui'
 import ServiceLogs from '@/components/ServiceLogs.vue'
 
 const route = useRoute()
@@ -125,7 +136,10 @@ const { data: tasks, isLoading } = useQuery({
   placeholderData: (prev) => prev,
 })
 
-const tab = ref<'tasks' | 'logs'>('tasks')
+// Tab and state filter live in the URL: "the failed tasks of this service" is a link worth
+// sending, and a reload while watching the logs should come back to the logs.
+const qs = useQueryState({ tab: query.oneOf(['tasks', 'logs'] as const, 'tasks'), state: query.string('active') })
+const tab = qs.tab
 
 // FILTER BY STATE. A service redeployed a few times buries its running tasks under a drift of
 // shut-down ones Swarm replaced — so the table defaults to "Active" (what Swarm currently WANTS,
@@ -134,7 +148,7 @@ const tab = ref<'tasks' | 'logs'>('tasks')
 // The rest of the menu is built from the states this service ACTUALLY has: no point offering
 // "Failed" when nothing failed. Two cross-cutting views bookend the real states — Active (the
 // default) and All. 'active'/'all' are sentinels; any other value is a literal task state.
-const taskFilter = ref<string>('active')
+const taskFilter = qs.state
 
 // The order the daemon's own lifecycle runs in, so the menu reads running → … → failed rather than
 // alphabetically. Anything unforeseen sorts to the end rather than vanishing.
@@ -154,6 +168,20 @@ const presentStates = computed(() => {
 
 const activeCount = computed(() => (tasks.value ?? []).filter((t) => t.desired === 'running').length)
 
+const stateOptions = computed<SelectOption[]>(() => [
+  { value: 'active', label: 'Active', hint: String(activeCount.value) },
+  ...presentStates.value.map((s) => ({ value: s.state, label: cap(s.state), hint: String(s.count) })),
+  { value: 'all', label: 'All', hint: String(tasks.value?.length ?? 0) },
+])
+
+const taskColumns = defineColumns([
+  { key: 'task', label: 'Task', width: '12rem', primary: true },
+  { key: 'node', label: 'Node', width: '10rem', hideBelow: 'md' },
+  { key: 'desired', label: 'Desired', width: '6rem', hideBelow: 'md', mono: true },
+  { key: 'state', label: 'State', width: 'stretch' },
+  { key: 'since', label: 'Since', align: 'end', width: '8rem' },
+])
+
 const filteredTasks = computed(() => {
   const all = tasks.value ?? []
   if (taskFilter.value === 'all') return all
@@ -163,8 +191,11 @@ const filteredTasks = computed(() => {
 
 // A state can vanish while it is the selected filter — the last failed task gets reaped, say. Fall
 // back to Active rather than leave the dropdown pointing at an option that no longer exists.
+// (Only once the tasks have loaded — before that every state is "absent", and a link to the
+// failed tasks would be reset to Active before it had a chance to show them.)
 watch(presentStates, (states) => {
   const f = taskFilter.value
+  if (!tasks.value) return
   if (f !== 'active' && f !== 'all' && !states.some((s) => s.state === f)) taskFilter.value = 'active'
 })
 
@@ -201,14 +232,14 @@ function ago(ts: string): string {
 
 <template>
   <div>
-    <PageHeader
+    <!-- The state goes beside the name, not among the buttons, where it read as one more control. -->
+    <DetailHeader
       :title="service?.name ?? 'Service'"
       :crumbs="[{ label: 'Services', to: { name: 'services' } }]"
       :description="service?.tag"
+      :statuses="service ? [serviceStatus(service)] : []"
     >
       <template #actions>
-        <StatusPill v-if="service" :status="serviceStatus(service)" />
-
         <template v-if="canEdit && service">
           <!-- Scale to zero is Swarm's version of "stop". It is offered under its own name,
                because "Stop" would mean something Swarm does not do. -->
@@ -223,6 +254,7 @@ function ago(ts: string): string {
                   ? 'A global service runs one task per node. It has no replica count.'
                   : 'Replicas'
               "
+              aria-label="Replicas"
               class="field w-16 px-2 py-1 text-sm"
               @input="scaleTo = Number(($event.target as HTMLInputElement).value)"
             />
@@ -260,7 +292,7 @@ function ago(ts: string): string {
           <BaseButton intent="danger" size="sm" @click="removeService">Remove</BaseButton>
         </template>
       </template>
-    </PageHeader>
+    </DetailHeader>
 
     <!--
       The rollback nobody else shows. Swarm tried the new spec, could not make it stick, and put
@@ -278,34 +310,18 @@ function ago(ts: string): string {
       </span>
     </div>
 
-    <div class="mb-4 flex gap-1">
-      <button
-        v-for="t in (['tasks', 'logs'] as const)"
-        :key="t"
-        class="rounded-[var(--radius-control)] px-3 py-1.5 text-sm capitalize transition"
-        :style="
-          tab === t
-            ? { background: 'var(--accent-soft)', color: 'var(--accent-text)' }
-            : { color: 'var(--text-muted)' }
-        "
-        @click="tab = t"
-      >
-        {{ t }}
-      </button>
-    </div>
-
-    <template v-if="tab === 'tasks'">
-      <!--
-        THE TASK TABLE. A service that says 0/3 tells you nothing; the task underneath says
-        "no suitable node (insufficient memory on 2 nodes)", and that is the entire answer.
-      -->
-      <p v-if="isLoading" class="muted text-sm">Loading…</p>
-
-      <p v-else-if="!tasks?.length" class="muted text-sm">
-        This service has no tasks. Swarm has not tried to place it yet.
-      </p>
-
-      <template v-else>
+    <!-- This strip had no tab roles at all — to a screen reader it was two unrelated buttons.
+         unmount: the log panel is a live stream, and it should stop when you leave it. -->
+    <Tabs
+      v-model="tab"
+      :tabs="[
+        { key: 'tasks', label: 'Tasks', count: tasks ? activeCount : undefined },
+        { key: 'logs', label: 'Logs' },
+      ]"
+      label="Service"
+      unmount
+    >
+      <template #tasks>
         <p v-if="unreachable.length" class="muted mb-3 text-xs">
           Daffa has no agent on {{ unreachable.join(', ') }}, so tasks there have no shell and no
           stats. Their logs still work — the manager collects those.
@@ -313,115 +329,100 @@ function ago(ts: string): string {
 
         <!-- Filter by state — options built from the states this service actually has. Defaults to
              Active so a redeployed service's live tasks are not buried under the ones Swarm replaced. -->
-        <div class="mb-3 flex items-center justify-end gap-2">
-          <label class="eyebrow" for="task-state-filter">State</label>
-          <select id="task-state-filter" v-model="taskFilter" class="field w-auto py-1 text-xs">
-            <option value="active">Active ({{ activeCount }})</option>
-            <option v-for="s in presentStates" :key="s.state" :value="s.state">
-              {{ cap(s.state) }} ({{ s.count }})
-            </option>
-            <option value="all">All ({{ tasks?.length ?? 0 }})</option>
-          </select>
-        </div>
+        <FilterBar v-if="tasks?.length" :active="taskFilter !== 'active'" @clear="qs.$reset('state')">
+          <FilterField label="State">
+            <Select v-model="taskFilter" :options="stateOptions" fit select-class="py-1 text-xs" />
+          </FilterField>
+        </FilterBar>
 
-        <div class="surface overflow-x-auto rounded-[var(--radius-card)]">
-          <table class="w-full text-sm">
-            <thead>
-              <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-                <th class="eyebrow px-4 py-2 text-left font-medium">Task</th>
-                <th class="eyebrow hidden py-2 pr-4 text-left font-medium md:table-cell">Node</th>
-                <th class="eyebrow hidden py-2 pr-4 text-left font-medium md:table-cell">Desired</th>
-                <th class="eyebrow py-2 pr-4 text-left font-medium">State</th>
-                <th class="eyebrow py-2 pr-4 text-right font-medium">Since</th>
-              </tr>
-            </thead>
+        <!--
+          THE TASK TABLE. A service that says 0/3 tells you nothing; the task underneath says
+          "no suitable node (insufficient memory on 2 nodes)", and that is the entire answer.
+        -->
+        <DataTable
+          :columns="taskColumns"
+          :rows="filteredTasks"
+          :row-key="(t) => t.id"
+          :loading="isLoading"
+        >
+          <template #empty>
+            <p class="muted card px-4 py-4 text-sm">
+              <template v-if="!tasks?.length">This service has no tasks. Swarm has not tried to place it yet.</template>
+              <template v-else>No {{ taskFilter === 'all' ? '' : taskFilter }} tasks right now.</template>
+            </p>
+          </template>
 
-            <tbody>
-              <tr v-if="!filteredTasks.length" class="border-b last:border-0" :style="{ borderColor: 'var(--border)' }">
-                <td colspan="5" class="muted py-4 pl-4 text-sm">
-                  No {{ taskFilter === 'all' ? '' : taskFilter }} tasks right now.
-                </td>
-              </tr>
-              <tr
-                v-for="t in filteredTasks"
-                :key="t.id"
-                class="border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
-                :style="{ borderColor: 'var(--border)' }"
-              >
-                <td class="py-3 pl-4 pr-4">
-                  <div class="font-medium">{{ service?.name }}.{{ t.slot || 1 }}</div>
-                  <div class="subtle mt-0.5 font-mono text-xs">{{ t.id.slice(0, 12) }}</div>
-                  <!-- On a Swarm, WHICH machine is the answer half the time — the hidden Node
-                       column resurfaces here rather than being lost on a phone. -->
-                  <div class="subtle mt-0.5 font-mono text-xs md:hidden">
-                    <template v-if="t.node">{{ t.node }}</template>
-                    <span v-else class="italic">not placed</span>
-                  </div>
-                </td>
+          <template #cell-task="{ row: t }">
+            {{ service?.name }}.{{ t.slot || 1 }}
+            <div class="subtle mt-0.5 font-mono text-xs font-normal">{{ t.id.slice(0, 12) }}</div>
+            <!-- On a Swarm, WHICH machine is the answer half the time — the hidden Node column
+                 resurfaces here rather than being lost on a phone. -->
+            <div class="subtle mt-0.5 font-mono text-xs font-normal md:hidden">
+              <template v-if="t.node">{{ t.node }}</template>
+              <span v-else class="italic">not placed</span>
+            </div>
+          </template>
 
-                <td class="hidden py-3 pr-4 text-xs md:table-cell">
-                  <span v-if="t.node" class="font-mono">{{ t.node }}</span>
-                  <!-- Never placed. That IS the answer, and it is not a blank cell. -->
-                  <span v-else class="subtle italic">not placed</span>
-                  <div v-if="t.node && !t.reachable" class="subtle mt-0.5">no agent</div>
-                </td>
+          <template #cell-node="{ row: t }">
+            <span v-if="t.node" class="font-mono text-xs">{{ t.node }}</span>
+            <!-- Never placed. That IS the answer, and it is not a blank cell. -->
+            <span v-else class="subtle text-xs italic">not placed</span>
+            <div v-if="t.node && !t.reachable" class="subtle mt-0.5 text-xs">no agent</div>
+          </template>
 
-                <td class="muted hidden py-3 pr-4 font-mono text-xs md:table-cell">{{ t.desired }}</td>
+          <template #cell-desired="{ row: t }">
+            <span class="muted text-xs">{{ t.desired }}</span>
+          </template>
 
-                <td class="py-3 pr-4">
-                  <StatusPill :status="taskStatus(t)" />
-                  <!--
-                    The string this whole page exists for. Not truncated, not in a tooltip, not
-                    one click away: it is the answer, so it is on the row.
-                  -->
-                  <div
-                    v-if="t.error"
-                    class="mt-1 break-words font-mono text-xs"
-                    :style="{ color: 'var(--danger)' }"
-                  >
-                    {{ t.error }}
-                  </div>
-                </td>
+          <template #cell-state="{ row: t }">
+            <StatusPill :status="taskStatus(t)" />
+            <!-- The string this whole page exists for. Not truncated, not in a tooltip, not one
+                 click away: it is the answer, so it is on the row. -->
+            <div
+              v-if="t.error"
+              class="mt-1 break-words font-mono text-xs"
+              :style="{ color: 'var(--danger)' }"
+            >
+              {{ t.error }}
+            </div>
+          </template>
 
-                <td class="py-3 pr-4 text-right">
-                  <!--
-                    THE SHELL, on the machine the task is actually on.
+          <template #cell-since="{ row: t }">
+            <!--
+              THE SHELL, on the machine the task is actually on.
 
-                    A manager cannot exec into a container on another node — that is Docker, and no
-                    tool escapes it. But the server holds a tunnel per node, so the container link
-                    simply names the node and the shell routes itself. Portainer needed a gossiping
-                    agent mesh to do this.
+              A manager cannot exec into a container on another node — that is Docker, and no tool
+              escapes it. But the server holds a tunnel per node, so the container link simply
+              names the node and the shell routes itself. Portainer needed a gossiping agent mesh
+              to do this.
 
-                    Offered only when the task HAS a container and Daffa can reach its machine —
-                    which the row already says, so nobody clicks a button that cannot work.
-                  -->
-                  <RouterLink
-                    v-if="t.container_id && t.reachable && t.state === 'running'"
-                    :to="{
-                      name: 'container',
-                      params: { id: t.container_id },
-                      query: nodeOf(t.node_id) ? { node: nodeOf(t.node_id) } : {},
-                    }"
-                    class="text-xs underline"
-                    :style="{ color: 'var(--accent-text)' }"
-                  >
-                    Shell
-                  </RouterLink>
-                  <span class="muted ml-3 font-mono text-xs">{{ ago(t.since) }}</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+              Offered only when the task HAS a container and Daffa can reach its machine — which
+              the row already says, so nobody clicks a button that cannot work.
+            -->
+            <RouterLink
+              v-if="t.container_id && t.reachable && t.state === 'running'"
+              :to="{
+                name: 'container',
+                params: { id: t.container_id },
+                query: nodeOf(t.node_id) ? { node: nodeOf(t.node_id) } : {},
+              }"
+              class="text-xs underline"
+              :style="{ color: 'var(--accent-text)' }"
+            >
+              Shell
+            </RouterLink>
+            <span class="muted ml-3 font-mono text-xs" :title="t.since">{{ ago(t.since) }}</span>
+          </template>
+        </DataTable>
       </template>
-    </template>
 
-    <template v-else>
       <!--
         Service logs are the ONE cluster-wide stream Docker proxies for us: the manager collects
         from every node running a task, so this works with no agent on the workers at all.
       -->
-      <ServiceLogs :key="id" :env="session.envId" :service="id" />
-    </template>
+      <template #logs>
+        <ServiceLogs :key="id" :env="session.envId" :service="id" />
+      </template>
+    </Tabs>
   </div>
 </template>

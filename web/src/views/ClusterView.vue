@@ -13,9 +13,15 @@ import {
   type LogConfigRequest,
 } from '@/lib/api'
 import { toast } from '@mnshahawy/daffa-console-ui'
-import { BaseButton } from '@mnshahawy/daffa-console-ui'
-import { PageHeader } from '@mnshahawy/daffa-console-ui'
-import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import {
+  BaseButton,
+  DataTable,
+  PageHeader,
+  StatusPill,
+  defineColumns,
+  query,
+  useQueryState,
+} from '@mnshahawy/daffa-console-ui'
 import PruneButton from '@/components/PruneButton.vue'
 import MetricPanel from '@/components/MetricPanel.vue'
 import LogConfigForm from '@/components/LogConfigForm.vue'
@@ -60,7 +66,11 @@ const { data: nodes } = useQuery({
 // member has no daemon to ask, so its row is not selectable. The default is the node this cluster
 // IS — its leader/manager (what the manager-answering endpoints already returned), falling back to
 // whatever single reachable machine there is on a standalone host.
-const selectedNode = ref('')
+//
+// The choice lives in the URL (?node=…), so "the disk on that worker" is a link you can send, and
+// a reload does not quietly point the page back at the manager.
+const qs = useQueryState({ node: query.string() })
+const selectedNode = qs.node
 const reachableNodes = computed(() => (nodes.value ?? []).filter((n) => n.node_id))
 const multiNode = computed(() => reachableNodes.value.length > 1)
 const defaultNode = computed(
@@ -408,6 +418,34 @@ const machineBar = computed(() =>
   machinePct.value >= 90 ? 'var(--danger)' : machinePct.value >= 75 ? 'var(--warn)' : 'var(--accent)',
 )
 
+const nodeColumns = defineColumns([
+  { key: 'machine', label: 'Machine', width: 'stretch', primary: true },
+  { key: 'state', label: 'State', width: '16rem' },
+  { key: 'role', label: 'Role', width: '9rem', hideBelow: 'md', mono: true },
+  { key: 'size', label: 'CPU / Memory', align: 'end', width: '10rem', hideBelow: 'md', mono: true },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end' },
+])
+
+// The selected machine wears the accent bar. Rows are keyboard-reachable now (Tab, then Enter):
+// the old table answered only to a mouse click, so on a multi-node Swarm a keyboard could not
+// point this page at any machine but the manager.
+const nodeRowClass = (n: ClusterNode) =>
+  multiNode.value && n.node_id === activeNode.value
+    ? 'bg-[var(--accent-soft)] shadow-[inset_3px_0_0_0_var(--accent)]'
+    : undefined
+const nodeRowHandlers = computed(() =>
+  multiNode.value ? { row: (n: ClusterNode) => selectNode(n.node_id) } : {},
+)
+
+// Size, Reclaimable and the prune button are the columns that matter; Count is the first to go.
+const diskColumns = defineColumns([
+  { key: 'label', label: 'Kind', width: 'stretch', primary: true },
+  { key: 'count', label: 'Count', align: 'end', width: '6rem', hideBelow: 'md', mono: true },
+  { key: 'size', label: 'Size', align: 'end', width: '7rem', mono: true },
+  { key: 'reclaimable', label: 'Reclaimable', align: 'end', width: '8rem', mono: true },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end' },
+])
+
 const rows = computed(() =>
   selectedDisk.value
     ? [
@@ -533,120 +571,96 @@ const instruments = computed<{ label: string; value: string; of?: string }[]>(()
           </span>
         </div>
 
-        <div class="surface overflow-x-auto rounded-[var(--radius-card)]">
-          <table class="w-full text-sm">
-            <thead>
-              <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-                <th class="eyebrow px-4 py-2 text-left font-medium">Machine</th>
-                <th class="eyebrow py-2 pr-4 text-left font-medium">State</th>
-                <th class="eyebrow hidden py-2 pr-4 text-left font-medium md:table-cell">Role</th>
-                <th class="eyebrow hidden py-2 pr-4 text-right font-medium md:table-cell">CPU / Memory</th>
-                <th class="eyebrow py-2 pr-4 text-right font-medium">
-                  <span class="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
+        <DataTable
+          :columns="nodeColumns"
+          :rows="nodes"
+          :row-key="(n) => n.swarm_node_id || n.node_id || n.name"
+          :row-class="nodeRowClass"
+          :row-clickable="(n) => !!n.node_id"
+          v-on="nodeRowHandlers"
+        >
+          <template #cell-machine="{ row: n }">
+            {{ n.name }}
+            <div class="subtle mt-0.5 font-mono text-xs font-normal">
+              <span v-if="n.version">Docker {{ n.version }}</span>
+              <span v-if="n.leader"> · leader</span>
+            </div>
+          </template>
 
-            <tbody>
-              <tr
-                v-for="n in nodes"
-                :key="n.swarm_node_id || n.node_id"
-                class="border-b transition last:border-0"
-                :class="multiNode && n.node_id ? 'cursor-pointer hover:bg-[var(--surface-sunken)]' : ''"
-                :style="{
-                  borderColor: 'var(--border)',
-                  ...(multiNode && n.node_id === activeNode
-                    ? { background: 'var(--accent-soft)', boxShadow: 'inset 3px 0 0 0 var(--accent)' }
-                    : {}),
-                }"
-                :aria-selected="multiNode && n.node_id === activeNode"
-                @click="multiNode && selectNode(n.node_id)"
+          <template #cell-state="{ row: n }">
+            <StatusPill :status="nodeStatus(n)" />
+            <!--
+              THE SENTENCE. Not an error when you click Shell — a statement, on the row, before you
+              click. This is the whole reason the two lists are joined.
+            -->
+            <div v-if="!n.reachable" class="subtle mt-1 text-xs">
+              No Daffa agent here — its containers are not listed, and its tasks have no shell.
+              Their logs still work.
+            </div>
+          </template>
+
+          <template #cell-role="{ row: n }">
+            <span class="muted text-xs">{{ n.role ?? '—' }}</span>
+            <span v-if="n.availability && n.availability !== 'active'" class="subtle text-xs">
+              · {{ n.availability }}
+            </span>
+          </template>
+
+          <template #cell-size="{ row: n }">
+            <span v-if="n.cpus" class="muted text-xs">{{ n.cpus }} CPU · {{ bytes(n.memory ?? 0) }}</span>
+            <span v-else class="subtle">—</span>
+          </template>
+
+          <!--
+            Node operations. Their own capability, because draining a machine moves EVERYBODY's
+            workload while scaling one service moves one — an operator trusted with the second has
+            not thereby been trusted with the first.
+          -->
+          <template #cell-actions="{ row: n }">
+            <div v-if="canEditNodes && n.in_swarm" class="flex flex-wrap justify-end gap-1">
+              <BaseButton
+                v-if="n.availability !== 'active'"
+                intent="secondary"
+                size="xs"
+                :loading="busyNode === n.swarm_node_id"
+                title="Schedulable again"
+                @click="nodeOp(n, { availability: 'active' })"
               >
-                <td class="py-3 pl-4 pr-4">
-                  <div class="font-medium">{{ n.name }}</div>
-                  <div class="subtle mt-0.5 font-mono text-xs">
-                    <span v-if="n.version">Docker {{ n.version }}</span>
-                    <span v-if="n.leader"> · leader</span>
-                  </div>
-                </td>
-
-                <td class="py-3 pr-4">
-                  <StatusPill :status="nodeStatus(n)" />
-                  <!--
-                    THE SENTENCE. Not an error when you click Shell — a statement, on the row,
-                    before you click. This is the whole reason the two lists are joined.
-                  -->
-                  <div v-if="!n.reachable" class="subtle mt-1 text-xs">
-                    No Daffa agent here — its containers are not listed, and its tasks have no
-                    shell. Their logs still work.
-                  </div>
-                </td>
-
-                <td class="muted hidden py-3 pr-4 font-mono text-xs md:table-cell">
-                  {{ n.role ?? '—' }}
-                  <span v-if="n.availability && n.availability !== 'active'" class="subtle">
-                    · {{ n.availability }}
-                  </span>
-                </td>
-
-                <td class="muted hidden py-3 pr-4 text-right font-mono text-xs md:table-cell">
-                  <span v-if="n.cpus">{{ n.cpus }} CPU · {{ bytes(n.memory ?? 0) }}</span>
-                  <span v-else class="subtle">—</span>
-                </td>
-
-                <!--
-                  Node operations. Their own capability, because draining a machine moves
-                  EVERYBODY's workload while scaling one service moves one — an operator trusted
-                  with the second has not thereby been trusted with the first.
-                -->
-                <td class="py-3 pr-4 text-right" @click.stop>
-                  <div v-if="canEditNodes && n.in_swarm" class="flex flex-wrap justify-end gap-1">
-                    <BaseButton
-                      v-if="n.availability !== 'active'"
-                      intent="secondary"
-                      size="xs"
-                      :loading="busyNode === n.swarm_node_id"
-                      title="Schedulable again"
-                      @click="nodeOp(n, { availability: 'active' })"
-                    >
-                      Activate
-                    </BaseButton>
-                    <BaseButton
-                      v-if="n.availability === 'active'"
-                      intent="caution"
-                      size="xs"
-                      :loading="busyNode === n.swarm_node_id"
-                      title="Evict its Swarm tasks. Plain containers keep running."
-                      @click="drain(n)"
-                    >
-                      Drain
-                    </BaseButton>
-                    <BaseButton
-                      v-if="n.role === 'worker'"
-                      intent="secondary"
-                      size="xs"
-                      :loading="busyNode === n.swarm_node_id"
-                      title="Make this machine a Swarm manager"
-                      @click="nodeOp(n, { role: 'manager' })"
-                    >
-                      Promote
-                    </BaseButton>
-                    <BaseButton
-                      v-else-if="n.role === 'manager'"
-                      intent="caution"
-                      size="xs"
-                      :loading="busyNode === n.swarm_node_id"
-                      title="Stop holding the Swarm's consensus"
-                      @click="demote(n)"
-                    >
-                      Demote
-                    </BaseButton>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+                Activate
+              </BaseButton>
+              <BaseButton
+                v-if="n.availability === 'active'"
+                intent="caution"
+                size="xs"
+                :loading="busyNode === n.swarm_node_id"
+                title="Evict its Swarm tasks. Plain containers keep running."
+                @click="drain(n)"
+              >
+                Drain
+              </BaseButton>
+              <BaseButton
+                v-if="n.role === 'worker'"
+                intent="secondary"
+                size="xs"
+                :loading="busyNode === n.swarm_node_id"
+                title="Make this machine a Swarm manager"
+                @click="nodeOp(n, { role: 'manager' })"
+              >
+                Promote
+              </BaseButton>
+              <BaseButton
+                v-else-if="n.role === 'manager'"
+                intent="caution"
+                size="xs"
+                :loading="busyNode === n.swarm_node_id"
+                title="Stop holding the Swarm's consensus"
+                @click="demote(n)"
+              >
+                Demote
+              </BaseButton>
+            </div>
+          </template>
+        </DataTable>
       </div>
 
       <!-- Daemon -->
@@ -722,47 +736,28 @@ const instruments = computed<{ label: string; value: string; of?: string }[]>(()
           </div>
         </div>
 
-        <p v-if="dfLoading" class="muted px-5 py-4 text-sm">Measuring…</p>
-
-        <!-- The card stays overflow-hidden for its corners; the table scrolls in its own box. -->
-        <div v-else class="overflow-x-auto">
-          <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow py-2 pl-5 pr-4 text-left font-medium">Kind</th>
-              <th class="eyebrow hidden py-2 pr-4 text-right font-medium md:table-cell">Count</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Size</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Reclaimable</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">
-                <span class="sr-only">Actions</span>
-              </th>
-            </tr>
-          </thead>
-
-          <tbody>
-            <tr
-              v-for="row in rows"
-              :key="row.label"
-              class="border-b last:border-0"
-              :style="{ borderColor: 'var(--border)' }"
-            >
-              <td class="py-3 pl-5 pr-4 font-medium">{{ row.label }}</td>
-              <td class="muted hidden py-3 pr-4 text-right font-mono text-xs md:table-cell">{{ row.count }}</td>
-              <td class="py-3 pr-4 text-right font-mono text-xs">{{ bytes(row.size) }}</td>
-              <td class="py-3 pr-4 text-right font-mono text-xs">
-                <!-- Amber, not red: reclaimable space is an opportunity, not a fault. -->
-                <span v-if="row.reclaimable > 0" :style="{ color: 'var(--warn)' }">
-                  {{ bytes(row.reclaimable) }}
-                </span>
-                <span v-else class="subtle">—</span>
-              </td>
-              <td class="py-2 pr-4 text-right">
-                <PruneButton :target="row.prune" :label="row.pruneLabel" class="justify-end" />
-              </td>
-            </tr>
-          </tbody>
-          </table>
-        </div>
+        <!-- Measuring walks every layer and takes a while: placeholder rows at the table's shape,
+             not a line of text that makes the card jump when the numbers land. -->
+        <DataTable
+          plain
+          :columns="diskColumns"
+          :rows="rows"
+          :row-key="(r) => r.label"
+          :loading="dfLoading"
+          :skeleton-rows="4"
+        >
+          <template #cell-size="{ row }">{{ bytes(row.size) }}</template>
+          <template #cell-reclaimable="{ row }">
+            <!-- Amber, not red: reclaimable space is an opportunity, not a fault. -->
+            <span v-if="row.reclaimable > 0" :style="{ color: 'var(--warn)' }">
+              {{ bytes(row.reclaimable) }}
+            </span>
+            <span v-else class="subtle">—</span>
+          </template>
+          <template #cell-actions="{ row }">
+            <PruneButton :target="row.prune" :label="row.pruneLabel" class="justify-end" />
+          </template>
+        </DataTable>
       </div>
 
       <!-- Automatic cleanup: the buttons in the table above, on a schedule. It sits directly

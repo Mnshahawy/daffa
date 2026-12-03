@@ -7,6 +7,7 @@ import { useSession } from '@/stores/session'
 import { Cap } from '@/lib/caps'
 import StatsPanel from '@/components/StatsPanel.vue'
 import MetricPanel from '@/components/MetricPanel.vue'
+import { Switch, Tabs, type Tab as PanelTab } from '@mnshahawy/daffa-console-ui'
 
 // xterm is ~290 KB — most of this panel's weight, for a feature most visits never use.
 // Loading it only when someone actually opens the Shell tab keeps the rest cheap.
@@ -30,8 +31,7 @@ const props = defineProps<{
 
 const session = useSession()
 
-type Tab = 'stats' | 'logs' | 'shell'
-const tab = ref<Tab>('stats')
+const tab = ref('stats')
 
 // Deduplicated with any other query for the same container by key, so embedding this
 // panel next to a header that also inspects costs one request, not two.
@@ -59,21 +59,14 @@ const image = computed(() => (inspect.value?.Config as Record<string, unknown>)?
 // thereby trusted with that.
 const canExec = computed(() => running.value && session.can(Cap.ContainersExec))
 
-const tabs = computed(() => {
-  const t: { id: Tab; label: string }[] = [
-    { id: 'stats', label: 'Stats' },
-    { id: 'logs', label: 'Logs' },
-  ]
-  if (canExec.value) t.push({ id: 'shell', label: 'Shell' })
-  return t
-})
-
-// The Shell tab disappears the moment the container stops — and if you were standing on it
-// when that happened, the panel was left with a selected tab that no longer exists and
-// nothing at all below the tab strip. Fall back to the stats, which are the front door.
-watch(canExec, (ok) => {
-  if (!ok && tab.value === 'shell') tab.value = 'stats'
-})
+// The Shell tab disappears the moment the container stops. Tabs falls back to the first tab
+// when the open one is hidden — so standing on Shell when the container dies lands you on the
+// stats, the front door, rather than on a strip with nothing selected and nothing below it.
+const tabs = computed<PanelTab[]>(() => [
+  { key: 'stats', label: 'Stats' },
+  { key: 'logs', label: 'Logs' },
+  { key: 'shell', label: 'Shell', hidden: !canExec.value },
+])
 
 // ── logs ──────────────────────────────────────────────────────────────────────
 // A ring buffer: a chatty container would otherwise grow the DOM without bound until
@@ -119,6 +112,16 @@ watch(
 )
 onUnmounted(() => stop?.())
 
+// Turning Follow back on, or opening the Logs tab (its panel is rebuilt each time), should land
+// on the newest line — a follow switch that waits for the next line to move is one that looks
+// broken on a quiet container.
+function toBottom() {
+  nextTick(() => {
+    if (logEl.value) logEl.value.scrollTop = logEl.value.scrollHeight
+  })
+}
+watch(tab, (t) => t === 'logs' && follow.value && toBottom())
+
 // If the person scrolls up, stop yanking them back to the bottom — that fight is the
 // most irritating thing a log viewer can do.
 function onScroll() {
@@ -132,72 +135,56 @@ function onScroll() {
   <div>
     <p v-if="image" class="subtle mb-4 truncate font-mono text-xs">{{ image }}</p>
 
-    <div class="mb-4 flex gap-1" role="tablist">
-      <button
-        v-for="t in tabs"
-        :key="t.id"
-        role="tab"
-        :aria-selected="tab === t.id"
-        class="rounded-[var(--radius-control)] px-3 py-1.5 text-sm transition"
-        :class="tab === t.id ? 'font-medium' : 'muted hover:text-[var(--text)]'"
-        :style="
-          tab === t.id ? { background: 'var(--accent-soft)', color: 'var(--accent-text)' } : undefined
-        "
-        @click="tab = t.id"
-      >
-        {{ t.label }}
-      </button>
-    </div>
+    <!-- unmount: every panel here holds something live — a stats stream, a shell session —
+         that must stop when you leave it, not idle hidden. The log stream itself lives in this
+         component, so the Logs panel loses nothing by being rebuilt. -->
+    <Tabs v-model="tab" :tabs="tabs" label="Container" unmount>
+      <!-- Stats: what it is doing now, and what it has been doing.
+           The live panel streams from the daemon; the history comes from the sampler, and is
+           keyed on the container's NAME rather than its id — a redeploy mints a new id, and a
+           chart that resets every deploy is a chart that can never show you a slow leak. -->
+      <template #stats>
+        <StatsPanel :env="env" :container="id" :running="running" :node="node" />
+        <div class="mt-8 border-t pt-6" :style="{ borderColor: 'var(--border)' }">
+          <MetricPanel :container="name" />
+        </div>
+      </template>
 
-    <!-- Stats: what it is doing now, and what it has been doing.
-         The live panel streams from the daemon; the history comes from the sampler, and is
-         keyed on the container's NAME rather than its id — a redeploy mints a new id, and a
-         chart that resets every deploy is a chart that can never show you a slow leak. -->
-    <template v-if="tab === 'stats'">
-      <StatsPanel :env="env" :container="id" :running="running" :node="node" />
-      <div class="mt-8 border-t pt-6" :style="{ borderColor: 'var(--border)' }">
-        <MetricPanel :container="name" />
-      </div>
-    </template>
+      <template #logs>
+        <div class="surface overflow-hidden rounded-[var(--radius-card)]">
+          <div
+            class="flex items-center justify-between border-b px-4 py-2"
+            :style="{ borderColor: 'var(--border)' }"
+          >
+            <span class="text-sm font-medium">Logs</span>
+            <!-- A switch, not a checkbox: it takes effect the moment you flip it. -->
+            <Switch v-model="follow" label="Follow" @change="(on) => on && toBottom()" />
+          </div>
 
-    <!-- Logs -->
-    <div v-show="tab === 'logs'" class="surface overflow-hidden rounded-[var(--radius-card)]">
-      <div
-        class="flex items-center justify-between border-b px-4 py-2"
-        :style="{ borderColor: 'var(--border)' }"
-      >
-        <span class="text-sm font-medium">Logs</span>
-        <label :for="`log-follow-${id}`" class="muted flex items-center gap-2 text-xs">
-          <input
-            :id="`log-follow-${id}`"
-            v-model="follow"
-            type="checkbox"
-            class="accent-[var(--accent)]"
-          />
-          Follow
-        </label>
-      </div>
+          <div
+            ref="logEl"
+            class="h-[60vh] overflow-y-auto p-3 font-mono text-xs leading-relaxed"
+            :style="{ background: 'var(--surface-sunken)' }"
+            @scroll="onScroll"
+          >
+            <p v-if="!lines.length" class="muted">Waiting for output…</p>
+            <!-- stderr is the half of the stream you came for. It is red, and it is the only red
+                 on this panel — `appear` so a feed that is moving looks like it is moving. -->
+            <div
+              v-for="(line, i) in lines"
+              :key="i"
+              class="appear whitespace-pre-wrap break-all"
+              :style="line.stream === 'stderr' ? { color: 'var(--danger)' } : undefined"
+            >{{ line.text }}</div>
+          </div>
+        </div>
+      </template>
 
-      <div
-        ref="logEl"
-        class="h-[60vh] overflow-y-auto p-3 font-mono text-xs leading-relaxed"
-        :style="{ background: 'var(--surface-sunken)' }"
-        @scroll="onScroll"
-      >
-        <p v-if="!lines.length" class="muted">Waiting for output…</p>
-        <!-- stderr is the half of the stream you came for. It is red, and it is the only red
-             on this panel — `appear` so a feed that is moving looks like it is moving. -->
-        <div
-          v-for="(line, i) in lines"
-          :key="i"
-          class="appear whitespace-pre-wrap break-all"
-          :style="line.stream === 'stderr' ? { color: 'var(--danger)' } : undefined"
-        >{{ line.text }}</div>
-      </div>
-    </div>
-
-    <!-- Shell. Keyed on the container so switching containers gets a fresh session
-         rather than a terminal still attached to the last one. -->
-    <ExecTerminal v-if="tab === 'shell' && canExec" :key="id" :env="env" :container="id" :node="node" />
+      <!-- Shell. Keyed on the container so switching containers gets a fresh session
+           rather than a terminal still attached to the last one. -->
+      <template #shell>
+        <ExecTerminal :key="id" :env="env" :container="id" :node="node" />
+      </template>
+    </Tabs>
   </div>
 </template>

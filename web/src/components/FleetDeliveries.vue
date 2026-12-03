@@ -1,21 +1,41 @@
 <script setup lang="ts">
 // Fleet deliveries: the Settings surface for composing certificates from ANY cluster —
 // grouped into subdirectories, each with its own trust bundle — into one volume on a
-// consumer's cluster. The worked example: one console, a subdir per platform
-// environment, each holding that environment's client cert/key and its roots.
+// consumer's cluster. The worked example is a fleet console that talks to every environment:
+// one volume, a subdir per environment, each holding that environment's client cert/key and its
+// roots.
 import { computed, ref } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { daffa, type FleetDelivery, type FleetGroupRequest } from '@/lib/api'
 import { Cap } from '@/lib/caps'
 import { useSession } from '@/stores/session'
-import { confirm, toast, AppIcon, BaseButton, EmptyState, StatusPill } from '@mnshahawy/daffa-console-ui'
+import {
+  confirm,
+  defineColumns,
+  toast,
+  AppIcon,
+  BaseButton,
+  DataTable,
+  EmptyState,
+  StatusPill,
+} from '@mnshahawy/daffa-console-ui'
 import type { Status } from '@/lib/status'
 
 const session = useSession()
 const qc = useQueryClient()
 const canEdit = computed(() => session.can(Cap.FleetEdit))
 
-const { data: deliveries } = useQuery({ queryKey: ['fleet-deliveries'], queryFn: daffa.fleetDeliveries })
+const { data: deliveries, isLoading } = useQuery({
+  queryKey: ['fleet-deliveries'],
+  queryFn: daffa.fleetDeliveries,
+})
+
+const columns = defineColumns([
+  { key: 'volume', label: 'Volume', width: '14rem', primary: true },
+  { key: 'carries', label: 'Carries', width: 'stretch' },
+  { key: 'status', label: 'Status', width: '14rem' },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end' },
+])
 const { data: clusters } = useQuery({
   queryKey: ['environments'],
   queryFn: daffa.environments,
@@ -220,7 +240,7 @@ async function onRemove(d: FleetDelivery) {
             <div class="mb-1.5 text-sm font-medium">Certificates <span class="subtle font-normal">— from any cluster</span></div>
             <div class="max-h-40 space-y-1 overflow-y-auto pr-2">
               <label v-for="c in certs" :key="c.id" class="flex items-center gap-2 text-sm">
-                <input v-model="g.certs" type="checkbox" :value="c.id" class="accent-[var(--color-accent-500)]" />
+                <input v-model="g.certs" type="checkbox" :value="c.id" class="accent-[var(--accent)]" />
                 <span class="font-mono text-xs">{{ c.name }}</span>
                 <span class="subtle text-xs">{{ c.env_name || 'shared' }}</span>
               </label>
@@ -231,7 +251,7 @@ async function onRemove(d: FleetDelivery) {
             <div class="mb-1.5 text-sm font-medium">Trust bundle roots</div>
             <div class="max-h-40 space-y-1 overflow-y-auto pr-2">
               <label v-for="ca in selectableCAs" :key="ca.id" class="flex items-center gap-2 text-sm">
-                <input v-model="g.bundle_cas" type="checkbox" :value="ca.id" class="accent-[var(--color-accent-500)]" />
+                <input v-model="g.bundle_cas" type="checkbox" :value="ca.id" class="accent-[var(--accent)]" />
                 <span class="font-mono text-xs">{{ ca.name }}</span>
               </label>
             </div>
@@ -254,8 +274,12 @@ async function onRemove(d: FleetDelivery) {
       </div>
     </form>
 
+    <!-- Loading first: the empty state used to flash "No fleet deliveries yet" on every visit,
+         for as long as the list took to arrive. -->
+    <DataTable v-if="isLoading" :columns="columns" :rows="[]" :row-key="() => ''" loading :skeleton-rows="2" />
+
     <EmptyState
-      v-if="!deliveries?.length && !adding"
+      v-else-if="!deliveries?.length && !adding"
       icon="layers"
       title="No fleet deliveries yet"
       body="Deliver per-cluster client certificates and trust bundles into one volume that a fleet console mounts — each cluster under its own subdirectory, renewed and rotated by Daffa."
@@ -268,46 +292,49 @@ async function onRemove(d: FleetDelivery) {
       </template>
     </EmptyState>
 
-    <div v-else-if="deliveries?.length" class="surface overflow-x-auto rounded-[var(--radius-card)]">
-      <table class="w-full text-sm">
-        <thead>
-          <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-            <th class="eyebrow px-4 py-2 text-left font-medium">Volume</th>
-            <th class="eyebrow py-2 pr-3 text-left font-medium">Carries</th>
-            <th class="eyebrow py-2 pr-3 text-left font-medium">Status</th>
-            <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="d in deliveries" :key="d.id" class="border-b align-top last:border-0" :style="{ borderColor: 'var(--border)' }">
-            <td class="max-w-0 py-3 pl-4 pr-3">
-              <div class="font-mono text-xs font-medium">{{ d.volume }}</div>
-              <div class="subtle mt-0.5 text-xs">on {{ d.env_name || d.env_id }}</div>
-            </td>
-            <td class="py-3 pr-3">
-              <div v-for="line in groupSummary(d)" :key="line" class="subtle truncate font-mono text-xs">{{ line }}</div>
-            </td>
-            <td class="py-3 pr-3">
-              <StatusPill :status="status(d)" />
-              <div v-if="d.last_error" class="mt-1 max-w-xs truncate text-xs" :style="{ color: 'var(--danger)' }" :title="d.last_error">
-                {{ d.last_error }}
-              </div>
-            </td>
-            <td class="py-3 pr-4 text-right">
-              <div v-if="canEdit" class="flex flex-col items-end gap-1 md:flex-row md:items-center md:justify-end">
-                <BaseButton intent="secondary" size="xs" :disabled="sync.isPending.value" @click="sync.mutate(d.id)">
-                  <AppIcon name="restart" class="size-3" />
-                  Sync now
-                </BaseButton>
-                <BaseButton intent="secondary" size="xs" @click="openEdit(d)">Edit</BaseButton>
-                <BaseButton intent="danger" size="xs" :disabled="remove.isPending.value" @click="onRemove(d)">
-                  <AppIcon name="trash" class="size-3.5" />
-                </BaseButton>
-              </div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+    <DataTable v-else-if="deliveries?.length" :columns="columns" :rows="deliveries" :row-key="(d) => d.id">
+      <template #cell-volume="{ row: d }">
+        <span class="font-mono text-xs">{{ d.volume }}</span>
+        <div class="subtle mt-0.5 text-xs font-normal">on {{ d.env_name || d.env_id }}</div>
+      </template>
+      <template #cell-carries="{ row: d }">
+        <div v-for="line in groupSummary(d)" :key="line" class="subtle truncate font-mono text-xs" :title="line">
+          {{ line }}
+        </div>
+      </template>
+      <template #cell-status="{ row: d }">
+        <StatusPill :status="status(d)" />
+        <div v-if="d.last_error" class="mt-1 max-w-xs truncate text-xs" :style="{ color: 'var(--danger)' }" :title="d.last_error">
+          {{ d.last_error }}
+        </div>
+      </template>
+      <template #cell-actions="{ row: d }">
+        <div v-if="canEdit" class="flex flex-col items-end gap-1 md:flex-row md:items-center md:justify-end">
+          <!-- The spinner on the row being synced, not a greyed-out button on every row. -->
+          <BaseButton
+            intent="secondary"
+            size="xs"
+            :loading="sync.isPending.value && sync.variables.value === d.id"
+            :disabled="sync.isPending.value"
+            @click="sync.mutate(d.id)"
+          >
+            <AppIcon name="restart" class="size-3" />
+            Sync now
+          </BaseButton>
+          <BaseButton intent="secondary" size="xs" @click="openEdit(d)">Edit</BaseButton>
+          <!-- An icon alone said nothing to a screen reader; it now says what it removes. -->
+          <BaseButton
+            intent="danger"
+            size="xs"
+            :disabled="remove.isPending.value"
+            :aria-label="`Remove the delivery to ${d.volume}`"
+            title="Remove"
+            @click="onRemove(d)"
+          >
+            <AppIcon name="trash" class="size-3.5" />
+          </BaseButton>
+        </div>
+      </template>
+    </DataTable>
   </section>
 </template>

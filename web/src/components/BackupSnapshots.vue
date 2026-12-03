@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
 import { bytes, daffa, type BackupJob, type Snapshot } from '@/lib/api'
 import { Cap } from '@/lib/caps'
 import { useSession } from '@/stores/session'
 import { type Status } from '@/lib/status'
-import { AppIcon } from '@mnshahawy/daffa-console-ui'
-import { BaseButton } from '@mnshahawy/daffa-console-ui'
-import { CopyButton } from '@mnshahawy/daffa-console-ui'
-import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import {
+  AppIcon,
+  BaseButton,
+  CopyButton,
+  DataTable,
+  StatusPill,
+  defineColumns,
+} from '@mnshahawy/daffa-console-ui'
 
 const props = defineProps<{ job: BackupJob }>()
 
@@ -29,6 +33,20 @@ const {
 })
 
 const selected = ref<Snapshot | null>(null)
+
+// Newest first: the snapshot you restore is almost always the last one, and the bucket lists keys
+// in name order — which put it at the bottom of a scrolling box, below everything older.
+const sorted = computed(() =>
+  [...(snapshots.value ?? [])].sort((a, b) => b.modified.localeCompare(a.modified)),
+)
+
+const columns = defineColumns([
+  { key: 'key', label: 'Key', width: 'stretch', mono: true, truncate: true },
+  { key: 'size', label: 'Size', align: 'end', width: '6rem', hideBelow: 'md', mono: true },
+  { key: 'taken', label: 'Taken', align: 'end', width: '9rem', hideBelow: 'md' },
+  { key: 'encryption', label: 'Encryption', width: '9rem' },
+  { key: 'restore', label: 'Restore', hideLabel: true, align: 'end' },
+])
 
 // Restore is a CLI command, and the UI's job is to hand you the exact one — not to ask
 // for your private key. If this page had a "paste your key here" box, then the key would
@@ -60,65 +78,57 @@ function encryptionStatus(s: Snapshot): Status {
     class="border-t px-4 py-4"
     :style="{ borderColor: 'var(--border)', background: 'var(--surface-sunken)' }"
   >
-    <p v-if="isLoading" class="muted text-sm">Reading the bucket…</p>
-    <p v-else-if="error" class="text-sm" :style="{ color: 'var(--danger)' }">
+    <p v-if="error" class="text-sm" :style="{ color: 'var(--danger)' }">
       Could not list the bucket: {{ (error as Error).message }}
     </p>
-    <p v-else-if="!snapshots?.length" class="muted text-sm">
+    <p v-else-if="!isLoading && !snapshots?.length" class="muted text-sm">
       No snapshots in the bucket yet. Run the job and the first one appears here.
     </p>
 
     <template v-else>
-      <div class="eyebrow mb-2">Snapshots ({{ snapshots.length }})</div>
+      <div class="eyebrow mb-2">
+        Snapshots<template v-if="snapshots"> ({{ snapshots.length }})</template>
+      </div>
 
-      <div class="max-h-56 overflow-x-auto overflow-y-auto">
-        <table class="w-full text-xs">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow py-1.5 pr-3 text-left font-medium">Key</th>
-              <th class="eyebrow hidden py-1.5 pr-3 text-right font-medium md:table-cell">Size</th>
-              <th class="eyebrow hidden py-1.5 pr-3 text-right font-medium md:table-cell">Taken</th>
-              <th class="eyebrow py-1.5 pr-3 text-left font-medium">Encryption</th>
-              <th class="eyebrow py-1.5 text-right font-medium">Restore</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            <tr
-              v-for="s in snapshots"
-              :key="s.key"
-              class="border-b last:border-0"
-              :style="{
-                borderColor: 'var(--border)',
-                background: selected?.key === s.key ? 'var(--surface-raised)' : undefined,
-              }"
+      <div class="max-h-64 overflow-y-auto">
+        <DataTable
+          compact
+          :columns="columns"
+          :rows="sorted"
+          :row-key="(s) => s.key"
+          :loading="isLoading"
+          :skeleton-rows="3"
+          :row-class="(s) => (selected?.key === s.key ? 'bg-[var(--surface-raised)]' : undefined)"
+        >
+          <template #cell-size="{ row: s }">{{ bytes(s.size) }}</template>
+          <template #cell-taken="{ row: s }">
+            <!-- The time too: two snapshots on the same day were indistinguishable by date alone. -->
+            <time class="muted text-xs" :title="s.modified">
+              {{ new Date(s.modified).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) }}
+            </time>
+          </template>
+          <template #cell-encryption="{ row: s }">
+            <StatusPill :status="encryptionStatus(s)" />
+          </template>
+          <!-- Only for someone who may restore: the instructions it opens are gated on the cap, so
+               without it the button used to expand nothing at all. -->
+          <template #cell-restore="{ row: s }">
+            <BaseButton
+              v-if="session.can(Cap.BackupsRestore)"
+              intent="ghost"
+              size="xs"
+              :aria-expanded="selected?.key === s.key"
+              @click="selected = selected?.key === s.key ? null : s"
             >
-              <td class="max-w-0 truncate py-1.5 pr-3 font-mono" :title="s.key">{{ s.key }}</td>
-              <td class="muted hidden py-1.5 pr-3 text-right font-mono md:table-cell">{{ bytes(s.size) }}</td>
-              <td class="muted hidden py-1.5 pr-3 text-right font-mono md:table-cell">
-                <time :title="s.modified">{{ new Date(s.modified).toLocaleDateString() }}</time>
-              </td>
-              <td class="py-1.5 pr-3">
-                <StatusPill :status="encryptionStatus(s)" />
-              </td>
-              <td class="py-1.5 text-right">
-                <BaseButton
-                  intent="ghost"
-                  size="xs"
-                  :aria-expanded="selected?.key === s.key"
-                  @click="selected = selected?.key === s.key ? null : s"
-                >
-                  <AppIcon
-                    name="chevronRight"
-                    class="size-3 transition-transform"
-                    :class="selected?.key === s.key ? 'rotate-90' : ''"
-                  />
-                  Restore
-                </BaseButton>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+              <AppIcon
+                name="chevronRight"
+                class="size-3 transition-transform"
+                :class="selected?.key === s.key ? 'rotate-90' : ''"
+              />
+              Restore
+            </BaseButton>
+          </template>
+        </DataTable>
       </div>
 
       <!-- The restore instructions.

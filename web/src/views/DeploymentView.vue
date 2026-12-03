@@ -4,14 +4,20 @@ import { computed, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { RouteLocationRaw } from 'vue-router'
 import DeploymentLog from '@/components/DeploymentLog.vue'
-import { BaseButton } from '@mnshahawy/daffa-console-ui'
-import { PageHeader } from '@mnshahawy/daffa-console-ui'
-import { StatusPill } from '@mnshahawy/daffa-console-ui'
-import { daffa } from '@/lib/api'
+import {
+  BaseButton,
+  DetailHeader,
+  EmptyState,
+  CopyButton,
+  KeyValueList,
+  type Fact,
+  type KeyValue,
+} from '@mnshahawy/daffa-console-ui'
+import { ApiError, daffa } from '@/lib/api'
 import { Cap } from '@/lib/caps'
 import { confirm } from '@mnshahawy/daffa-console-ui'
 import { toast } from '@mnshahawy/daffa-console-ui'
-import { absolute, actionLabel, actionNoun, duration, shortSha } from '@/lib/format'
+import { absolute, actionLabel, actionNoun, ago, duration, shortSha } from '@/lib/format'
 import { deploymentStatus } from '@/lib/status'
 import { setTitle } from '@/lib/title'
 import { useSession } from '@/stores/session'
@@ -23,12 +29,15 @@ const qc = useQueryClient()
 
 const id = computed(() => route.params.id as string)
 
-const { data: dep, isLoading } = useQuery({
+const { data: dep, isLoading, error } = useQuery({
   queryKey: ['deployment', () => id.value],
   queryFn: () => daffa.deployment(id.value),
   // Poll only while it is in flight. The log arrives over SSE; this is just the header.
   refetchInterval: (q) => (q.state.data?.status === 'running' ? 2000 : false),
 })
+
+// A 404 is "no such deployment", said plainly; only anything else is a failure worth its message.
+const failed = computed(() => !!error.value && !(error.value instanceof ApiError && error.value.status === 404))
 
 const running = computed(() => dep.value?.status === 'running')
 
@@ -108,6 +117,43 @@ const trigger = computed(() => {
   }
 })
 
+// The three facts that say what this deploy was at a glance, under its name: when, how long, who.
+const facts = computed<Fact[]>(() => {
+  const d = dep.value
+  if (!d) return []
+  return [
+    { label: 'Started', value: ago(d.started_at), title: absolute(d.started_at) },
+    { label: 'Took', value: duration(d) || (running.value ? 'running…' : ''), mono: true },
+    { label: 'By', value: trigger.value },
+  ]
+})
+
+// The rest of what somebody needs in order to say what this deploy was.
+const details = computed<KeyValue[]>(() => {
+  const d = dep.value
+  if (!d) return []
+  const items: KeyValue[] = [
+    { label: 'Started', value: absolute(d.started_at), mono: true },
+    { label: 'Engine', value: d.engine === 'compose' ? 'Docker Compose' : d.engine },
+    {
+      label: 'Stack',
+      value: d.stack_name || (d.stack_id ? 'Stack' : ''),
+      to: d.stack_id ? { name: 'stack', params: { id: d.stack_id } } : undefined,
+    },
+    // The commit is the answer to "what did this actually ship". The full sha is what gets copied
+    // — the short one is for reading, and pasting it into a tool that wants the full one fails.
+    { label: 'Commit', key: 'commit', value: d.commit_sha, span: 2 },
+  ]
+  if (d.rollback_of) {
+    items.push({
+      label: 'Rolled back to',
+      value: 'an earlier deployment',
+      to: { name: 'deployment', params: { id: d.rollback_of } },
+    })
+  }
+  return items
+})
+
 const cancel = useMutation({
   mutationFn: () => daffa.cancelDeployment(id.value),
   onSuccess: () => {
@@ -164,35 +210,46 @@ async function askRedeploy() {
 </script>
 
 <template>
-  <div v-if="isLoading" class="muted text-sm">Loading…</div>
+  <!-- The page's shape while it loads, not a line of text in the corner. -->
+  <div v-if="isLoading" aria-busy="true">
+    <div class="mb-6 space-y-2">
+      <div class="h-3 w-24 animate-pulse rounded bg-[var(--surface-sunken)]" />
+      <div class="h-6 w-48 animate-pulse rounded bg-[var(--surface-sunken)]" />
+      <div class="h-3 w-72 animate-pulse rounded bg-[var(--surface-sunken)]" />
+    </div>
+    <div class="h-64 w-full animate-pulse rounded-[var(--radius-card)] bg-[var(--surface-sunken)]" />
+  </div>
 
   <div v-else-if="dep">
-    <PageHeader :title="actionLabel(dep.action)" :crumbs="crumbs">
-      <template #actions>
-        <StatusPill :status="deploymentStatus(dep.status, dep.exit_code)" />
+    <!-- The outcome sits beside the name — it used to be a pill among the action buttons, where
+         it read as one more control. -->
+    <DetailHeader
+      :title="actionLabel(dep.action)"
+      :crumbs="crumbs"
+      :statuses="[deploymentStatus(dep.status, dep.exit_code)]"
+      :facts="facts"
+    >
+      <template v-if="session.can(Cap.StacksEdit, dep.env_id)" #actions>
+        <!-- Stopping a running deploy is disruptive and recoverable: amber, not red. -->
+        <BaseButton
+          v-if="running"
+          intent="caution"
+          :loading="cancel.isPending.value"
+          @click="askCancel"
+        >
+          Cancel deploy
+        </BaseButton>
 
-        <template v-if="session.can(Cap.StacksEdit, dep.env_id)">
-          <!-- Stopping a running deploy is disruptive and recoverable: amber, not red. -->
-          <BaseButton
-            v-if="running"
-            intent="caution"
-            :loading="cancel.isPending.value"
-            @click="askCancel"
-          >
-            Cancel deploy
-          </BaseButton>
-
-          <BaseButton
-            v-if="dep.redeployable"
-            intent="primary"
-            :loading="redeploy.isPending.value"
-            @click="askRedeploy"
-          >
-            Redeploy this
-          </BaseButton>
-        </template>
+        <BaseButton
+          v-if="dep.redeployable"
+          intent="primary"
+          :loading="redeploy.isPending.value"
+          @click="askRedeploy"
+        >
+          Redeploy this
+        </BaseButton>
       </template>
-    </PageHeader>
+    </DetailHeader>
 
     <p
       v-if="verdict"
@@ -202,54 +259,19 @@ async function askRedeploy() {
       {{ verdict }}
     </p>
 
-    <!-- The facts. Everything somebody needs in order to say what this deploy was. -->
-    <dl
-      class="surface mb-6 grid grid-cols-2 gap-x-6 gap-y-4 rounded-[var(--radius-card)] p-5 text-sm sm:grid-cols-4"
-    >
-      <div>
-        <dt class="eyebrow">Started</dt>
-        <dd class="mt-0.5 font-mono text-xs" :title="absolute(dep.started_at)">
-          {{ absolute(dep.started_at) }}
-        </dd>
-      </div>
-      <div>
-        <dt class="eyebrow">Duration</dt>
-        <dd class="mt-0.5 font-mono text-xs">{{ duration(dep) || (running ? 'running…' : '—') }}</dd>
-      </div>
-      <div>
-        <dt class="eyebrow">Triggered by</dt>
-        <dd class="mt-0.5">{{ trigger }}</dd>
-      </div>
-      <div>
-        <dt class="eyebrow">Engine</dt>
-        <dd class="mt-0.5">{{ dep.engine === 'compose' ? 'Docker Compose' : dep.engine }}</dd>
-      </div>
-
-      <!-- The commit is the answer to "what did this actually ship". An inline stack has none,
-           and says so rather than showing an empty box. -->
-      <div class="col-span-2">
-        <dt class="eyebrow">Commit</dt>
-        <dd v-if="dep.commit_sha" class="mt-0.5">
-          <span class="font-mono text-xs">{{ shortSha(dep.commit_sha) }}</span>
-          <span v-if="dep.commit_subject" class="muted"> · {{ dep.commit_subject }}</span>
-        </dd>
-        <dd v-else class="muted mt-0.5">
-          — (this stack's compose file is stored in Daffa, not in git)
-        </dd>
-      </div>
-
-      <div v-if="dep.rollback_of" class="col-span-2">
-        <dt class="eyebrow">Rolled back to</dt>
-        <dd class="mt-0.5">
-          <BaseButton
-            intent="link"
-            :to="{ name: 'deployment', params: { id: dep.rollback_of } }"
-          >
-            an earlier deployment
-          </BaseButton>
-        </dd>
-      </div>
-    </dl>
+    <KeyValueList :items="details" :columns="3" class="mb-6">
+      <!-- An inline stack has no commit, and says so rather than showing an empty box. -->
+      <template #value-commit>
+        <template v-if="dep.commit_sha">
+          <span class="shrink-0 font-mono text-[0.8125rem]" :title="dep.commit_sha">{{ shortSha(dep.commit_sha) }}</span>
+          <CopyButton :text="dep.commit_sha" size="xs" label="" aria-label="Copy commit" class="shrink-0" />
+          <span v-if="dep.commit_subject" class="muted min-w-0 truncate" :title="dep.commit_subject">
+            {{ dep.commit_subject }}
+          </span>
+        </template>
+        <span v-else class="muted">— this stack's compose file is stored in Daffa, not in git</span>
+      </template>
+    </KeyValueList>
 
     <DeploymentLog
       :deployment="dep"
@@ -257,5 +279,19 @@ async function askRedeploy() {
     />
   </div>
 
-  <p v-else class="muted text-sm">No such deployment.</p>
+  <!-- A dead link used to say only "No such deployment." in grey, with no way anywhere. -->
+  <EmptyState
+    v-else
+    icon="rocket"
+    :title="failed ? 'This deployment could not be loaded' : 'No such deployment'"
+    :body="
+      failed
+        ? (error as Error).message
+        : 'Deployment history is pruned after a while, so an old link can outlive the record it pointed at.'
+    "
+  >
+    <template #action>
+      <BaseButton size="sm" :to="{ name: 'deployments' }">All deployments</BaseButton>
+    </template>
+  </EmptyState>
 </template>
