@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { daffa, type RegistryItem } from '@/lib/api'
 import { confirm } from '@mnshahawy/daffa-console-ui'
@@ -7,8 +7,24 @@ import { toast } from '@mnshahawy/daffa-console-ui'
 import { AppIcon } from '@mnshahawy/daffa-console-ui'
 import { BaseButton } from '@mnshahawy/daffa-console-ui'
 import { EmptyState } from '@mnshahawy/daffa-console-ui'
+import { DataTable, defineColumns } from '@mnshahawy/daffa-console-ui'
+import { useSession } from '@/stores/session'
+import { Cap } from '@/lib/caps'
 
 const qc = useQueryClient()
+
+const session = useSession()
+// The page is readable with registries.view, and the add form and Delete were drawn for
+// everyone who could read it — so a view-only operator filled in a whole credential and was
+// refused at Save. Edit is a separate, global-only cap; the controls follow it.
+const canEdit = computed(() => session.can(Cap.RegistriesEdit))
+
+const columns = defineColumns([
+  { key: 'name', label: 'Name', width: '12rem', primary: true },
+  { key: 'url', label: 'Registry', width: 'stretch', mono: true },
+  { key: 'username', label: 'Username', width: '12rem', hideBelow: 'md' },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
 
 const { data: registries, isLoading } = useQuery({
   queryKey: ['registries'],
@@ -121,6 +137,7 @@ async function onRemove(r: RegistryItem) {
     </div>
 
     <form
+      v-if="canEdit"
       class="surface mb-6 rounded-[var(--radius-card)] p-5"
       @submit.prevent="create.mutate(true)"
     >
@@ -220,7 +237,7 @@ async function onRemove(r: RegistryItem) {
       </p>
     </form>
 
-    <p v-if="isLoading" class="muted text-sm">Loading…</p>
+    <DataTable v-if="isLoading" :columns="columns" :rows="[]" :row-key="() => ''" loading />
 
     <EmptyState
       v-else-if="!registries?.length"
@@ -229,41 +246,21 @@ async function onRemove(r: RegistryItem) {
       body="Daffa pulls anonymously, which is all a public image needs. Add a registry here and every stack that pulls from that host is authenticated — the password never leaves the deploy container."
     />
 
-    <div v-else class="surface overflow-x-auto rounded-[var(--radius-card)]">
-      <table class="w-full text-sm">
-        <thead>
-          <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-            <th class="eyebrow px-4 py-2 text-left font-medium">Name</th>
-            <th class="eyebrow py-2 pr-4 text-left font-medium">Registry</th>
-            <th class="eyebrow hidden py-2 pr-4 text-left font-medium md:table-cell">Username</th>
-            <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-          </tr>
-        </thead>
+    <DataTable v-else :columns="columns" :rows="registries" :row-key="(r) => r.id">
+      <template #cell-url="{ row: r }"><span class="break-all">{{ r.url }}</span></template>
 
-        <tbody>
-          <tr
-            v-for="r in registries"
-            :key="r.id"
-            class="border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
-            :style="{ borderColor: 'var(--border)' }"
-          >
-            <td class="py-3 pl-4 pr-4 font-medium">{{ r.name }}</td>
-            <td class="subtle break-all py-3 pr-4 font-mono text-xs">{{ r.url }}</td>
-            <td class="subtle hidden py-3 pr-4 text-xs md:table-cell">{{ r.username || '—' }}</td>
-            <td class="py-3 pr-4 text-right">
-              <BaseButton
-                intent="danger"
-                size="xs"
-                :disabled="remove.isPending.value"
-                @click="onRemove(r)"
-              >
-                <AppIcon name="trash" class="size-3.5" />
-                Delete
-              </BaseButton>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+      <template #cell-actions="{ row: r }">
+        <BaseButton
+          v-if="canEdit"
+          intent="danger"
+          size="xs"
+          :disabled="remove.isPending.value"
+          @click="onRemove(r)"
+        >
+          <AppIcon name="trash" class="size-3.5" />
+          Delete
+        </BaseButton>
+      </template>
+    </DataTable>
   </div>
 </template>

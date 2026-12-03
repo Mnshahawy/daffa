@@ -10,6 +10,7 @@ import { AppIcon } from '@mnshahawy/daffa-console-ui'
 import { BaseButton } from '@mnshahawy/daffa-console-ui'
 import { CopyButton } from '@mnshahawy/daffa-console-ui'
 import { EmptyState } from '@mnshahawy/daffa-console-ui'
+import { DataTable, defineColumns } from '@mnshahawy/daffa-console-ui'
 import { Select } from '@mnshahawy/daffa-console-ui'
 
 const qc = useQueryClient()
@@ -19,6 +20,15 @@ const adding = ref(false)
 // Reachable with sshkeys.view; generating, importing and deleting is sshkeys.edit (global).
 // Gate the controls so a view-only operator does not see a button the route would refuse.
 const canEdit = computed(() => session.can(Cap.SshkeysEdit))
+
+// The public key is what people come here to copy, so it keeps a column and a button even on
+// a phone; it is truncated to the slack of the row rather than a fixed width, which left either
+// a sliver on a laptop or a key that pushed Delete off a narrow screen.
+const columns = defineColumns([
+  { key: 'name', label: 'Key', width: '40%', primary: true, truncate: true },
+  { key: 'public_key', label: 'Public key', width: 'stretch', truncate: true },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
 
 const { data: keys, isLoading } = useQuery({
   queryKey: ['ssh-keys'],
@@ -202,7 +212,7 @@ async function onRemove(k: SSHKey) {
       </BaseButton>
     </form>
 
-    <p v-if="isLoading" class="muted text-sm">Loading…</p>
+    <DataTable v-if="isLoading" :columns="columns" :rows="[]" :row-key="() => ''" loading />
 
     <EmptyState
       v-else-if="!keys?.length"
@@ -218,52 +228,31 @@ async function onRemove(k: SSHKey) {
       </template>
     </EmptyState>
 
-    <div v-else class="surface overflow-x-auto rounded-[var(--radius-card)]">
-      <table class="w-full text-sm">
-        <thead>
-          <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-            <th class="eyebrow px-4 py-2 text-left font-medium">Key</th>
-            <th class="eyebrow py-2 pr-4 text-left font-medium">Public key</th>
-            <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-          </tr>
-        </thead>
+    <DataTable v-else :columns="columns" :rows="keys" :row-key="(k) => k.id">
+      <template #cell-name="{ row: k }">
+        {{ k.name }}
+        <div class="subtle mt-0.5 truncate font-mono text-xs font-normal" :title="k.fingerprint">{{ k.algo }} · {{ k.fingerprint }}</div>
+      </template>
 
-        <tbody>
-          <tr
-            v-for="k in keys"
-            :key="k.id"
-            class="border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
-            :style="{ borderColor: 'var(--border)' }"
-          >
-            <td class="py-3 pl-4 pr-4 align-top">
-              <div class="font-medium">{{ k.name }}</div>
-              <div class="subtle mt-0.5 break-all font-mono text-xs">{{ k.algo }} · {{ k.fingerprint }}</div>
-            </td>
+      <template #cell-public_key="{ row: k }">
+        <div class="flex min-w-0 items-center gap-2">
+          <code class="muted min-w-0 truncate font-mono text-xs" :title="k.public_key">{{ k.public_key }}</code>
+          <CopyButton intent="ghost" size="xs" :text="k.public_key" class="shrink-0" />
+        </div>
+      </template>
 
-            <td class="py-3 pr-4 align-top">
-              <div class="flex items-center gap-2">
-                <!-- The cap must be a fixed unit: a percentage max-width cannot clamp a table
-                     column's intrinsic width, so the nowrap key would size the column anyway. -->
-                <code class="muted block max-w-[8rem] truncate font-mono text-xs sm:max-w-[24rem]">{{ k.public_key }}</code>
-                <CopyButton intent="ghost" size="xs" :text="k.public_key" />
-              </div>
-            </td>
-
-            <td class="py-3 pr-4 text-right align-top">
-              <BaseButton
-                v-if="canEdit"
-                intent="danger"
-                size="xs"
-                :disabled="remove.isPending.value"
-                @click="onRemove(k)"
-              >
-                <AppIcon name="trash" class="size-3.5" />
-                Delete
-              </BaseButton>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+      <template #cell-actions="{ row: k }">
+        <BaseButton
+          v-if="canEdit"
+          intent="danger"
+          size="xs"
+          :disabled="remove.isPending.value"
+          @click="onRemove(k)"
+        >
+          <AppIcon name="trash" class="size-3.5" />
+          Delete
+        </BaseButton>
+      </template>
+    </DataTable>
   </div>
 </template>

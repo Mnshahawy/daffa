@@ -12,6 +12,7 @@ import { AppIcon } from '@mnshahawy/daffa-console-ui'
 import { BaseButton } from '@mnshahawy/daffa-console-ui'
 import { EmptyState } from '@mnshahawy/daffa-console-ui'
 import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import { DataTable, Switch, defineColumns } from '@mnshahawy/daffa-console-ui'
 import FleetDeliveries from '@/components/FleetDeliveries.vue'
 
 // The GLOBAL half of the certificate machinery: CA roots (rotation touches every
@@ -24,8 +25,8 @@ const qc = useQueryClient()
 const canEditCerts = computed(() => session.can(Cap.CertsEdit))
 const canEditKeys = computed(() => session.can(Cap.KeysEdit))
 
-const { data: cas } = useQuery({ queryKey: ['cert-cas'], queryFn: daffa.cas })
-const { data: keys } = useQuery({
+const { data: cas, isLoading: casLoading } = useQuery({ queryKey: ['cert-cas'], queryFn: daffa.cas })
+const { data: keys, isLoading: keysLoading } = useQuery({
   queryKey: ['keys'],
   queryFn: daffa.encryptionKeys,
   enabled: computed(() => session.canAnywhere(Cap.KeysView)),
@@ -35,6 +36,27 @@ function refresh() {
   qc.invalidateQueries({ queryKey: ['cert-cas'] })
   qc.invalidateQueries({ queryKey: ['keys'] })
 }
+
+// Outbound trust is a setting that takes effect the moment it changes, so it is a Switch in
+// its own column — it used to be a button reading "Outbound: on", which is a label pretending
+// to be a verb: does clicking it turn it on, or does it say it is on? As a column it is also
+// visible to someone who can only read the page, and it is not hidden with the hover-only row
+// actions, because it is state, not an action.
+const caColumns = defineColumns([
+  { key: 'name', label: 'Authority', width: 'stretch', primary: true, truncate: true },
+  { key: 'status', label: 'Status', width: '8rem' },
+  { key: 'outbound', label: 'Outbound trust', width: '8rem', hideBelow: 'lg' },
+  { key: 'expiry', label: 'Expiry', align: 'end', width: '8rem', hideBelow: 'md' },
+  { key: 'in_use', label: 'In use', align: 'end', width: '5rem', hideBelow: 'md' },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
+
+const keyColumns = defineColumns([
+  { key: 'name', label: 'Key', width: 'stretch', primary: true, truncate: true },
+  { key: 'source', label: 'Source', width: '7rem', hideBelow: 'md' },
+  { key: 'in_use', label: 'In use', align: 'end', width: '6rem', hideBelow: 'md' },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
 
 /** The bundle is a download, not JSON — a plain navigation with the session cookie. */
 function openBundle() {
@@ -316,8 +338,12 @@ async function onRemoveKey(k: EncryptionKey) {
         </BaseButton>
       </form>
 
+      <!-- Both empty states used to render while their lists were still loading, so the page
+           opened on "No certificate authorities yet" before showing the ones that exist. -->
+      <DataTable v-if="casLoading" :columns="caColumns" :rows="[]" :row-key="() => ''" loading />
+
       <EmptyState
-        v-if="!cas?.length && !addingCA"
+        v-else-if="!cas?.length && !addingCA"
         icon="shield"
         title="No certificate authorities yet"
         body="Create an internal root here (or import the one from /etc/internal-ca), and Daffa takes over what the renewal cron and the rotation checklist used to do: issuing, renewing, rotating with overlap, and telling you when to act."
@@ -330,53 +356,44 @@ async function onRemoveKey(k: EncryptionKey) {
         </template>
       </EmptyState>
 
-      <div v-else-if="cas?.length" class="surface overflow-x-auto rounded-[var(--radius-card)]">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">Authority</th>
-              <th class="eyebrow py-2 pr-3 text-left font-medium">Status</th>
-              <th class="eyebrow hidden py-2 pr-3 text-right font-medium md:table-cell">Expiry</th>
-              <th class="eyebrow hidden py-2 pr-3 text-right font-medium md:table-cell">In use</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="ca in cas" :key="ca.id" class="border-b last:border-0" :style="{ borderColor: 'var(--border)' }">
-              <td class="max-w-0 py-3 pl-4 pr-3">
-                <div class="flex items-center gap-2">
-                  <span class="font-medium">{{ ca.name }}</span>
-                  <span v-if="!ca.can_sign" class="rounded-md px-1.5 py-0.5 text-xs" :style="{ background: 'var(--surface-sunken)', color: 'var(--text-muted)' }" title="Uploaded without its key: bundled and delivered, never signs">trust-only</span>
-                  <span v-if="!ca.outbound_trust" class="rounded-md px-1.5 py-0.5 text-xs" :style="{ background: 'var(--surface-sunken)', color: 'var(--text-muted)' }" title="Bundled into deliveries, but Daffa's own registry/git calls do not trust it">bundle-only</span>
-                </div>
-                <div class="subtle mt-0.5 truncate font-mono text-xs">{{ ca.subject }}</div>
-              </td>
-              <td class="py-3 pr-3"><StatusPill :status="caStatus(ca)" /></td>
-              <td class="subtle hidden py-3 pr-3 text-right font-mono text-xs md:table-cell" :title="ca.not_after">
-                {{ expiry(ca.not_after) }}
-              </td>
-              <td class="subtle hidden py-3 pr-3 text-right font-mono text-xs md:table-cell">{{ ca.in_use }}</td>
-              <td class="py-3 pr-4 text-right">
-                <div v-if="canEditCerts" class="flex flex-col items-end gap-1 md:flex-row md:items-center md:justify-end">
-                  <BaseButton intent="secondary" size="xs" :disabled="toggleOutbound.isPending.value" :title="ca.outbound_trust ? 'Stop trusting this root for Daffa\'s own registry/git calls' : 'Trust this root for Daffa\'s own registry/git calls'" @click="toggleOutbound.mutate(ca)">
-                    {{ ca.outbound_trust ? 'Outbound: on' : 'Outbound: off' }}
-                  </BaseButton>
-                  <BaseButton v-if="ca.status === 'active' && ca.can_sign" intent="secondary" size="xs" :disabled="rotateCA.isPending.value" @click="onRotate(ca)">
-                    <AppIcon name="restart" class="size-3" />
-                    Rotate
-                  </BaseButton>
-                  <BaseButton v-if="ca.status === 'next'" intent="caution" size="xs" :disabled="activateCA.isPending.value" @click="onActivate(ca)">
-                    Activate
-                  </BaseButton>
-                  <BaseButton intent="danger" size="xs" :disabled="removeCA.isPending.value" @click="onRemoveCA(ca)">
-                    <AppIcon name="trash" class="size-3.5" />
-                  </BaseButton>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <DataTable v-else-if="cas?.length" :columns="caColumns" :rows="cas" :row-key="(ca) => ca.id">
+        <template #cell-name="{ row: ca }">
+          <div class="flex items-center gap-2">
+            <span class="truncate">{{ ca.name }}</span>
+            <span v-if="!ca.can_sign" class="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-normal" :style="{ background: 'var(--surface-sunken)', color: 'var(--text-muted)' }" title="Uploaded without its key: bundled and delivered, never signs">trust-only</span>
+            <!-- The Outbound column says this from lg up; below it, the badge does. -->
+            <span v-if="!ca.outbound_trust" class="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-normal lg:hidden" :style="{ background: 'var(--surface-sunken)', color: 'var(--text-muted)' }" title="Bundled into deliveries, but Daffa's own registry/git calls do not trust it">bundle-only</span>
+          </div>
+          <div class="subtle mt-0.5 truncate font-mono text-xs font-normal" :title="ca.subject">{{ ca.subject }}</div>
+        </template>
+        <template #cell-status="{ row: ca }"><StatusPill :status="caStatus(ca)" /></template>
+        <template #cell-outbound="{ row: ca }">
+          <Switch
+            :model-value="ca.outbound_trust"
+            :disabled="!canEditCerts || toggleOutbound.isPending.value"
+            :aria-label="`Trust ${ca.name} for Daffa's own registry and git calls`"
+            :label="ca.outbound_trust ? 'On' : 'Off'"
+            @update:model-value="toggleOutbound.mutate(ca)"
+          />
+        </template>
+        <template #cell-expiry="{ row: ca }"><span class="subtle" :title="ca.not_after">{{ expiry(ca.not_after) }}</span></template>
+        <template #cell-in_use="{ row: ca }"><span class="subtle">{{ ca.in_use }}</span></template>
+        <template #cell-actions="{ row: ca }">
+          <div v-if="canEditCerts" class="flex items-center justify-end gap-1">
+            <BaseButton v-if="ca.status === 'active' && ca.can_sign" intent="secondary" size="xs" :disabled="rotateCA.isPending.value" @click="onRotate(ca)">
+              <AppIcon name="restart" class="size-3" />
+              Rotate
+            </BaseButton>
+            <BaseButton v-if="ca.status === 'next'" intent="caution" size="xs" :disabled="activateCA.isPending.value" @click="onActivate(ca)">
+              Activate
+            </BaseButton>
+            <!-- Was an unlabelled trash icon: a screen reader heard only "button". -->
+            <BaseButton intent="danger" size="xs" :disabled="removeCA.isPending.value" :aria-label="`Delete ${ca.name}`" title="Delete" @click="onRemoveCA(ca)">
+              <AppIcon name="trash" class="size-3.5" />
+            </BaseButton>
+          </div>
+        </template>
+      </DataTable>
     </section>
 
     <!-- ── encryption keys ─────────────────────────────────────────────────── -->
@@ -451,35 +468,23 @@ async function onRemoveKey(k: EncryptionKey) {
         </p>
       </form>
 
-      <div v-if="keys?.length" class="surface overflow-x-auto rounded-[var(--radius-card)]">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">Key</th>
-              <th class="eyebrow hidden py-2 pr-3 text-left font-medium md:table-cell">Source</th>
-              <th class="eyebrow hidden py-2 pr-3 text-right font-medium md:table-cell">In use</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="k in keys" :key="k.id" class="border-b last:border-0" :style="{ borderColor: 'var(--border)' }">
-              <td class="max-w-0 py-3 pl-4 pr-3">
-                <div class="font-medium">{{ k.name }}</div>
-                <div class="subtle mt-0.5 truncate font-mono text-xs" :title="k.recipient">{{ k.recipient }}</div>
-              </td>
-              <td class="subtle hidden py-3 pr-3 text-xs md:table-cell">{{ k.source }}</td>
-              <td class="subtle hidden py-3 pr-3 text-right font-mono text-xs md:table-cell">
-                {{ k.in_use }} job{{ k.in_use === 1 ? '' : 's' }}
-              </td>
-              <td class="py-3 pr-4 text-right">
-                <BaseButton v-if="canEditKeys" intent="danger" size="xs" :disabled="removeKey.isPending.value" @click="onRemoveKey(k)">
-                  <AppIcon name="trash" class="size-3.5" />
-                </BaseButton>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <DataTable v-if="keysLoading" :columns="keyColumns" :rows="[]" :row-key="() => ''" loading />
+
+      <DataTable v-else-if="keys?.length" :columns="keyColumns" :rows="keys" :row-key="(k) => k.id">
+        <template #cell-name="{ row: k }">
+          {{ k.name }}
+          <div class="subtle mt-0.5 truncate font-mono text-xs font-normal" :title="k.recipient">{{ k.recipient }}</div>
+        </template>
+        <template #cell-source="{ row: k }"><span class="subtle">{{ k.source }}</span></template>
+        <template #cell-in_use="{ row: k }">
+          <span class="subtle">{{ k.in_use }} job{{ k.in_use === 1 ? '' : 's' }}</span>
+        </template>
+        <template #cell-actions="{ row: k }">
+          <BaseButton v-if="canEditKeys" intent="danger" size="xs" :disabled="removeKey.isPending.value" :aria-label="`Delete ${k.name}`" title="Delete" @click="onRemoveKey(k)">
+            <AppIcon name="trash" class="size-3.5" />
+          </BaseButton>
+        </template>
+      </DataTable>
       <p v-else-if="!addingKey" class="muted text-sm">No encryption keys yet.</p>
     </section>
 

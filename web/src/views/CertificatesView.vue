@@ -13,6 +13,14 @@ import { BaseButton } from '@mnshahawy/daffa-console-ui'
 import { ListInput } from '@mnshahawy/daffa-console-ui'
 import { Select } from '@mnshahawy/daffa-console-ui'
 import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import {
+  DataTable,
+  FilterBar,
+  SearchInput,
+  defineColumns,
+  query,
+  useQueryState,
+} from '@mnshahawy/daffa-console-ui'
 
 // Cluster-scoped: this page shows the certificates THIS cluster consumes — its own plus
 // the shared ones — and the deliveries that put them into its volumes. The lists come
@@ -25,8 +33,8 @@ const qc = useQueryClient()
 const canEditCerts = computed(() => session.can(Cap.CertsEdit))
 
 const { data: cas } = useQuery({ queryKey: ['cert-cas'], queryFn: daffa.cas })
-const { data: allCerts } = useQuery({ queryKey: ['certs'], queryFn: daffa.certs })
-const { data: allDeliveries } = useQuery({ queryKey: ['cert-deliveries'], queryFn: daffa.certDeliveries })
+const { data: allCerts, isLoading: certsLoading } = useQuery({ queryKey: ['certs'], queryFn: daffa.certs })
+const { data: allDeliveries, isLoading: deliveriesLoading } = useQuery({ queryKey: ['cert-deliveries'], queryFn: daffa.certDeliveries })
 const { data: envs } = useQuery({ queryKey: ['environments'], queryFn: daffa.environments })
 
 const clusterName = computed(
@@ -39,6 +47,58 @@ const certs = computed(() =>
 const deliveries = computed(() =>
   (allDeliveries.value ?? []).filter((d) => d.env_id === session.envId),
 )
+
+// "What expires next?" is the question this page exists to answer, so the list is sorted
+// soonest-first by default rather than in creation order, where the one about to lapse could
+// sit anywhere. Search and sort live in the URL; the search only appears once the list is long
+// enough to need it.
+const qs = useQueryState({
+  q: query.string(),
+  sort: query.oneOf(['expiry', 'name'] as const, 'expiry'),
+  dir: query.oneOf(['asc', 'desc'] as const, 'asc'),
+})
+const SEARCH_FROM = 8
+
+const shownCerts = computed(() => {
+  const q = qs.q.value.trim().toLowerCase()
+  const rows = q
+    ? certs.value.filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          c.sans.some((n) => n.toLowerCase().includes(q)) ||
+          (c.ca_name ?? '').toLowerCase().includes(q),
+      )
+    : certs.value
+  const dir = qs.dir.value === 'asc' ? 1 : -1
+  return [...rows].sort((a, b) =>
+    qs.sort.value === 'name'
+      ? dir * a.name.localeCompare(b.name)
+      : dir * (a.not_after ?? '').localeCompare(b.not_after ?? ''),
+  )
+})
+
+const certSort = computed({
+  get: () => ({ key: qs.sort.value, dir: qs.dir.value }),
+  set: (v) => {
+    qs.sort.value = v.key as 'expiry' | 'name'
+    qs.dir.value = v.dir
+  },
+})
+
+const certColumns = defineColumns([
+  { key: 'name', label: 'Certificate', width: 'stretch', primary: true, truncate: true, sortable: true },
+  { key: 'status', label: 'Status', width: '8rem' },
+  { key: 'ca', label: 'Authority', width: '10rem', hideBelow: 'md' },
+  { key: 'expiry', label: 'Expiry', align: 'end', width: '8rem', hideBelow: 'md', sortable: true },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
+
+const deliveryColumns = defineColumns([
+  { key: 'name', label: 'Delivery', width: 'stretch', primary: true, truncate: true },
+  { key: 'status', label: 'Status', width: '8rem' },
+  { key: 'synced', label: 'Last synced', align: 'end', width: '12rem', hideBelow: 'md' },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
 
 function refresh() {
   qc.invalidateQueries({ queryKey: ['cert-cas'] })
@@ -418,50 +478,54 @@ async function onRemoveDelivery(d: CertDelivery) {
         </BaseButton>
       </form>
 
-      <div v-if="certs.length" class="surface overflow-x-auto rounded-[var(--radius-card)]">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">Certificate</th>
-              <th class="eyebrow py-2 pr-3 text-left font-medium">Status</th>
-              <th class="eyebrow hidden py-2 pr-3 text-left font-medium md:table-cell">Authority</th>
-              <th class="eyebrow hidden py-2 pr-3 text-right font-medium md:table-cell">Expiry</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="c in certs" :key="c.id" class="border-b last:border-0" :style="{ borderColor: 'var(--border)' }">
-              <td class="max-w-0 py-3 pl-4 pr-3">
-                <div class="flex items-center gap-2">
-                  <span class="font-medium">{{ c.name }}</span>
-                  <span v-if="!c.env_id" class="rounded-md px-1.5 py-0.5 text-xs" :style="{ background: 'var(--surface-sunken)', color: 'var(--text-muted)' }" title="Shared: every cluster sees and can deliver it">shared</span>
-                  <span v-if="c.usages?.includes('client')" class="rounded-md px-1.5 py-0.5 text-xs" :style="{ background: 'var(--surface-sunken)', color: 'var(--text-muted)' }" :title="c.usages.includes('server') ? 'Carries both serverAuth and clientAuth — an mTLS identity' : 'clientAuth only'">{{ c.usages.includes('server') ? 'mTLS' : 'client' }}</span>
-                </div>
-                <div class="subtle mt-0.5 truncate font-mono text-xs" :title="c.sans.join(' ')">{{ c.sans.join(' ') }}</div>
-                <!-- The expiry column is hidden on a phone, but a cert's expiry is the thing
-                     this page exists to answer for — so it rides along under the name. -->
-                <div class="subtle mt-0.5 font-mono text-xs md:hidden" :title="c.not_after">expires {{ expiry(c.not_after) }}</div>
-                <div v-if="c.last_error" class="mt-0.5 truncate text-xs" :style="{ color: 'var(--danger)' }" :title="c.last_error">{{ c.last_error }}</div>
-              </td>
-              <td class="py-3 pr-3"><StatusPill :status="certStatus(c)" /></td>
-              <td class="subtle hidden py-3 pr-3 text-xs md:table-cell">{{ c.ca_name || 'uploaded' }}</td>
-              <td class="subtle hidden py-3 pr-3 text-right font-mono text-xs md:table-cell" :title="c.not_after">{{ expiry(c.not_after) }}</td>
-              <td class="py-3 pr-4 text-right">
-                <div v-if="canEditCerts" class="flex items-center justify-end gap-1">
-                  <BaseButton v-if="c.ca_id" intent="secondary" size="xs" @click="startEditCert(c)">Edit</BaseButton>
-                  <BaseButton v-if="c.ca_id" intent="secondary" size="xs" :disabled="renewCert.isPending.value" @click="renewCert.mutate(c.id)">
-                    <AppIcon name="restart" class="size-3" />
-                    Renew
-                  </BaseButton>
-                  <BaseButton intent="danger" size="xs" :disabled="removeCert.isPending.value" @click="onRemoveCert(c)">
-                    <AppIcon name="trash" class="size-3.5" />
-                  </BaseButton>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <!-- Both lists used to say "No certificates … yet" while still loading. -->
+      <DataTable v-if="certsLoading" :columns="certColumns" :rows="[]" :row-key="() => ''" loading />
+
+      <template v-else-if="certs.length">
+        <FilterBar v-if="certs.length >= SEARCH_FROM || qs.q.value" :active="!!qs.q.value" @clear="qs.$reset('q')">
+          <template #search>
+            <SearchInput v-model="qs.q.value" placeholder="Name, hostname, or authority…" />
+          </template>
+        </FilterBar>
+
+        <DataTable
+          v-model:sort="certSort"
+          :columns="certColumns"
+          :rows="shownCerts"
+          :row-key="(c) => c.id"
+        >
+          <template #cell-name="{ row: c }">
+            <div class="flex items-center gap-2">
+              <span class="truncate">{{ c.name }}</span>
+              <span v-if="!c.env_id" class="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-normal" :style="{ background: 'var(--surface-sunken)', color: 'var(--text-muted)' }" title="Shared: every cluster sees and can deliver it">shared</span>
+              <span v-if="c.usages?.includes('client')" class="shrink-0 rounded-md px-1.5 py-0.5 text-xs font-normal" :style="{ background: 'var(--surface-sunken)', color: 'var(--text-muted)' }" :title="c.usages.includes('server') ? 'Carries both serverAuth and clientAuth — an mTLS identity' : 'clientAuth only'">{{ c.usages.includes('server') ? 'mTLS' : 'client' }}</span>
+            </div>
+            <div class="subtle mt-0.5 truncate font-mono text-xs font-normal" :title="c.sans.join(' ')">{{ c.sans.join(' ') }}</div>
+            <!-- The expiry column is hidden on a phone, but a cert's expiry is the thing this
+                 page exists to answer for — so it rides along under the name. -->
+            <div class="subtle mt-0.5 font-mono text-xs font-normal md:hidden" :title="c.not_after">expires {{ expiry(c.not_after) }}</div>
+            <div v-if="c.last_error" class="mt-0.5 truncate text-xs font-normal" :style="{ color: 'var(--danger)' }" :title="c.last_error">{{ c.last_error }}</div>
+          </template>
+          <template #cell-status="{ row: c }"><StatusPill :status="certStatus(c)" /></template>
+          <template #cell-ca="{ row: c }"><span class="subtle">{{ c.ca_name || 'uploaded' }}</span></template>
+          <template #cell-expiry="{ row: c }"><span class="subtle" :title="c.not_after">{{ expiry(c.not_after) }}</span></template>
+          <template #cell-actions="{ row: c }">
+            <div v-if="canEditCerts" class="flex items-center justify-end gap-1">
+              <BaseButton v-if="c.ca_id" intent="secondary" size="xs" @click="startEditCert(c)">Edit</BaseButton>
+              <BaseButton v-if="c.ca_id" intent="secondary" size="xs" :disabled="renewCert.isPending.value" @click="renewCert.mutate(c.id)">
+                <AppIcon name="restart" class="size-3" />
+                Renew
+              </BaseButton>
+              <BaseButton intent="danger" size="xs" :disabled="removeCert.isPending.value" :aria-label="`Delete ${c.name}`" title="Delete" @click="onRemoveCert(c)">
+                <AppIcon name="trash" class="size-3.5" />
+              </BaseButton>
+            </div>
+          </template>
+          <template #empty>
+            <p class="muted px-4 py-6 text-center text-sm">No certificates match “{{ qs.q.value }}”.</p>
+          </template>
+        </DataTable>
+      </template>
       <p v-else-if="!addingCert" class="muted text-sm">
         No certificates for {{ clusterName }} yet — its own and shared ones will show here.
       </p>
@@ -567,55 +631,41 @@ async function onRemoveDelivery(d: CertDelivery) {
         </BaseButton>
       </form>
 
-      <div v-if="deliveries.length" class="surface overflow-x-auto rounded-[var(--radius-card)]">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">Delivery</th>
-              <th class="eyebrow py-2 pr-3 text-left font-medium">Status</th>
-              <th class="eyebrow hidden py-2 pr-3 text-right font-medium md:table-cell">Last synced</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="d in deliveries" :key="d.id" class="border-b last:border-0" :style="{ borderColor: 'var(--border)' }">
-              <td class="max-w-0 py-3 pl-4 pr-3">
-                <div class="font-medium">
-                  <template v-if="d.certs?.length">
-                    <span v-for="(c, i) in d.certs" :key="c.cert_id">
-                      {{ i ? ', ' : '' }}{{ c.cert_name || c.cert_id
-                      }}<span v-if="c.is_default && d.traefik" class="subtle text-xs"> (default)</span>
-                    </span>
-                  </template>
-                  <template v-else>trust bundle</template>
-                  <span class="subtle">→ {{ d.volume }}</span>
-                </div>
-                <div class="subtle mt-0.5 truncate text-xs" :title="bundleLabel(d)">
-                  bundle: {{ bundleLabel(d) }} · mounted at {{ d.mount_path }}
-                </div>
-                <div v-if="d.last_error" class="mt-0.5 truncate text-xs" :style="{ color: 'var(--danger)' }" :title="d.last_error">{{ d.last_error }}</div>
-              </td>
-              <td class="py-3 pr-3"><StatusPill :status="deliveryStatus(d)" /></td>
-              <td class="subtle hidden py-3 pr-3 text-right font-mono text-xs md:table-cell">
-                <time v-if="d.synced_at" :title="d.synced_at">{{ new Date(d.synced_at).toLocaleString() }}</time>
-                <span v-else>never</span>
-              </td>
-              <td class="py-3 pr-4 text-right">
-                <div v-if="canEditCerts" class="flex items-center justify-end gap-1">
-                  <BaseButton intent="secondary" size="xs" @click="startEditDelivery(d)">Edit</BaseButton>
-                  <BaseButton intent="secondary" size="xs" :disabled="syncDelivery.isPending.value" @click="syncDelivery.mutate(d.id)">
-                    <AppIcon name="restart" class="size-3" />
-                    Sync now
-                  </BaseButton>
-                  <BaseButton intent="danger" size="xs" :disabled="removeDelivery.isPending.value" @click="onRemoveDelivery(d)">
-                    <AppIcon name="trash" class="size-3.5" />
-                  </BaseButton>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <DataTable v-if="deliveriesLoading" :columns="deliveryColumns" :rows="[]" :row-key="() => ''" loading />
+
+      <DataTable v-else-if="deliveries.length" :columns="deliveryColumns" :rows="deliveries" :row-key="(d) => d.id">
+        <template #cell-name="{ row: d }">
+          <template v-if="d.certs?.length">
+            <span v-for="(c, i) in d.certs" :key="c.cert_id">
+              {{ i ? ', ' : '' }}{{ c.cert_name || c.cert_id
+              }}<span v-if="c.is_default && d.traefik" class="subtle text-xs font-normal"> (default)</span>
+            </span>
+          </template>
+          <template v-else>trust bundle</template>
+          <span class="subtle font-normal"> → {{ d.volume }}</span>
+          <div class="subtle mt-0.5 truncate text-xs font-normal" :title="bundleLabel(d)">
+            bundle: {{ bundleLabel(d) }} · mounted at {{ d.mount_path }}
+          </div>
+          <div v-if="d.last_error" class="mt-0.5 truncate text-xs font-normal" :style="{ color: 'var(--danger)' }" :title="d.last_error">{{ d.last_error }}</div>
+        </template>
+        <template #cell-status="{ row: d }"><StatusPill :status="deliveryStatus(d)" /></template>
+        <template #cell-synced="{ row: d }">
+          <time v-if="d.synced_at" class="subtle" :title="d.synced_at">{{ new Date(d.synced_at).toLocaleString() }}</time>
+          <span v-else class="subtle">never</span>
+        </template>
+        <template #cell-actions="{ row: d }">
+          <div v-if="canEditCerts" class="flex items-center justify-end gap-1">
+            <BaseButton intent="secondary" size="xs" @click="startEditDelivery(d)">Edit</BaseButton>
+            <BaseButton intent="secondary" size="xs" :disabled="syncDelivery.isPending.value" @click="syncDelivery.mutate(d.id)">
+              <AppIcon name="restart" class="size-3" />
+              Sync now
+            </BaseButton>
+            <BaseButton intent="danger" size="xs" :disabled="removeDelivery.isPending.value" aria-label="Delete this delivery" title="Delete" @click="onRemoveDelivery(d)">
+              <AppIcon name="trash" class="size-3.5" />
+            </BaseButton>
+          </div>
+        </template>
+      </DataTable>
       <p v-else-if="!addingDelivery" class="muted text-sm">No deliveries on {{ clusterName }} yet.</p>
     </section>
   </div>

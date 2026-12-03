@@ -9,6 +9,7 @@ import { Cap } from '@/lib/caps'
 import { AppIcon } from '@mnshahawy/daffa-console-ui'
 import { BaseButton } from '@mnshahawy/daffa-console-ui'
 import { EmptyState } from '@mnshahawy/daffa-console-ui'
+import { DataTable, defineColumns } from '@mnshahawy/daffa-console-ui'
 
 const qc = useQueryClient()
 const session = useSession()
@@ -18,6 +19,14 @@ const adding = ref(false)
 // storage.edit. Gate the buttons so a view-only operator sees the list, not a control
 // the route behind it would refuse. StorageEdit is global-only, so can() needs no env.
 const canEdit = computed(() => session.can(Cap.StorageEdit))
+
+// Delete is the only thing a row can do, and it is red: shown on the row it is aimed at
+// rather than once per target down the whole list.
+const columns = defineColumns([
+  { key: 'name', label: 'Target', width: 'stretch', primary: true, truncate: true },
+  { key: 'in_use', label: 'In use', align: 'end', width: '7rem', hideBelow: 'md' },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
 
 const { data: targets, isLoading } = useQuery({
   queryKey: ['storage'],
@@ -153,7 +162,7 @@ async function onRemove(t: StorageTarget) {
       </p>
     </form>
 
-    <p v-if="isLoading" class="muted text-sm">Loading…</p>
+    <DataTable v-if="isLoading" :columns="columns" :rows="[]" :row-key="() => ''" loading />
 
     <EmptyState
       v-else-if="!targets?.length"
@@ -169,49 +178,30 @@ async function onRemove(t: StorageTarget) {
       </template>
     </EmptyState>
 
-    <div v-else class="surface overflow-x-auto rounded-[var(--radius-card)]">
-      <table class="w-full text-sm">
-        <thead>
-          <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-            <th class="eyebrow px-4 py-2 text-left font-medium">Target</th>
-            <th class="eyebrow hidden py-2 pr-4 text-right font-medium md:table-cell">In use</th>
-            <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-          </tr>
-        </thead>
+    <DataTable v-else :columns="columns" :rows="targets" :row-key="(t) => t.id">
+      <template #cell-name="{ row: t }">
+        {{ t.name }}
+        <div class="subtle mt-0.5 truncate font-mono text-xs font-normal" :title="`${t.endpoint}/${t.bucket}`">
+          {{ t.endpoint }}/{{ t.bucket }}
+        </div>
+      </template>
 
-        <tbody>
-          <tr
-            v-for="t in targets"
-            :key="t.id"
-            class="border-b transition last:border-0 hover:bg-[var(--surface-sunken)]"
-            :style="{ borderColor: 'var(--border)' }"
-          >
-            <td class="max-w-0 py-3 pl-4 pr-4">
-              <div class="font-medium">{{ t.name }}</div>
-              <div class="subtle mt-0.5 truncate font-mono text-xs">
-                {{ t.endpoint }}/{{ t.bucket }}
-              </div>
-            </td>
+      <template #cell-in_use="{ row: t }">
+        <span :class="!t.in_use && 'subtle'">{{ t.in_use }} job{{ t.in_use === 1 ? '' : 's' }}</span>
+      </template>
 
-            <td class="subtle hidden py-3 pr-4 text-right font-mono text-xs md:table-cell">
-              {{ t.in_use }} job{{ t.in_use === 1 ? '' : 's' }}
-            </td>
-
-            <td class="py-3 pr-4 text-right">
-              <BaseButton
-                v-if="canEdit"
-                intent="danger"
-                size="xs"
-                :disabled="remove.isPending.value"
-                @click="onRemove(t)"
-              >
-                <AppIcon name="trash" class="size-3.5" />
-                Delete
-              </BaseButton>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+      <template #cell-actions="{ row: t }">
+        <BaseButton
+          v-if="canEdit"
+          intent="danger"
+          size="xs"
+          :disabled="remove.isPending.value"
+          @click="onRemove(t)"
+        >
+          <AppIcon name="trash" class="size-3.5" />
+          Delete
+        </BaseButton>
+      </template>
+    </DataTable>
   </div>
 </template>

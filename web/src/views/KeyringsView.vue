@@ -17,13 +17,14 @@ import { BaseButton } from '@mnshahawy/daffa-console-ui'
 import { EmptyState } from '@mnshahawy/daffa-console-ui'
 import { Select } from '@mnshahawy/daffa-console-ui'
 import { StatusPill } from '@mnshahawy/daffa-console-ui'
+import { DataTable, defineColumns } from '@mnshahawy/daffa-console-ui'
 
 const session = useSession()
 const qc = useQueryClient()
 const canEdit = computed(() => session.can(Cap.KeyringsEdit))
 
-const { data: keyrings } = useQuery({ queryKey: ['keyrings'], queryFn: daffa.keyrings })
-const { data: deliveries } = useQuery({
+const { data: keyrings, isLoading: keyringsLoading } = useQuery({ queryKey: ['keyrings'], queryFn: daffa.keyrings })
+const { data: deliveries, isLoading: deliveriesLoading } = useQuery({
   queryKey: ['keyring-deliveries'],
   queryFn: daffa.keyringDeliveries,
 })
@@ -47,6 +48,15 @@ function activeVersion(k: Keyring): KeyringVersion | undefined {
 // ── keyrings ────────────────────────────────────────────────────────────────────
 
 const adding = ref(false)
+
+// The keyrings table stays hand-built: its rows open an inline version timeline, which a
+// DataTable row cannot carry. Deliveries are a flat list and use the kit table.
+const deliveryColumns = defineColumns([
+  { key: 'name', label: 'Delivery', width: 'stretch', primary: true, truncate: true },
+  { key: 'status', label: 'Status', width: '8rem' },
+  { key: 'synced', label: 'Last synced', align: 'end', width: '12rem', hideBelow: 'md' },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
 const form = ref({ name: '', rotate_days: 0 })
 
 const createKeyring = useMutation({
@@ -272,8 +282,11 @@ async function onRemoveDelivery(d: KeyringDelivery) {
         </p>
       </form>
 
+      <!-- The empty state used to show while the list was still loading. -->
+      <p v-if="keyringsLoading" class="sr-only" role="status">Loading keyrings</p>
+
       <EmptyState
-        v-if="!keyrings?.length && !adding"
+        v-else-if="!keyrings?.length && !adding"
         icon="key"
         title="No keyrings yet"
         body="A keyring gives an application a data-encryption key with a real rotation story: versioned material delivered into a volume, where the app encrypts with the current version and decrypts by the version id it stored beside each ciphertext."
@@ -317,6 +330,8 @@ async function onRemoveDelivery(d: KeyringDelivery) {
                 <td class="subtle py-3 pr-3 text-right font-mono text-xs">
                   <button
                     class="underline decoration-dotted underline-offset-2"
+                    :aria-expanded="openTimeline === k.id"
+                    :aria-label="`${k.versions.length} versions of ${k.name}: show the timeline`"
                     @click="openTimeline = openTimeline === k.id ? null : k.id"
                   >
                     {{ k.versions.length }}
@@ -328,7 +343,7 @@ async function onRemoveDelivery(d: KeyringDelivery) {
                       <AppIcon name="restart" class="size-3" />
                       Rotate
                     </BaseButton>
-                    <BaseButton intent="danger" size="xs" :disabled="removeKeyring.isPending.value" @click="onRemoveKeyring(k)">
+                    <BaseButton intent="danger" size="xs" :disabled="removeKeyring.isPending.value" :aria-label="`Delete ${k.name}`" title="Delete" @click="onRemoveKeyring(k)">
                       <AppIcon name="trash" class="size-3.5" />
                     </BaseButton>
                   </div>
@@ -445,45 +460,31 @@ async function onRemoveDelivery(d: KeyringDelivery) {
         </BaseButton>
       </form>
 
-      <div v-if="deliveries?.length" class="surface overflow-x-auto rounded-[var(--radius-card)]">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">Delivery</th>
-              <th class="eyebrow py-2 pr-3 text-left font-medium">Status</th>
-              <th class="eyebrow hidden py-2 pr-3 text-right font-medium md:table-cell">Last synced</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="d in deliveries" :key="d.id" class="border-b last:border-0" :style="{ borderColor: 'var(--border)' }">
-              <td class="max-w-0 py-3 pl-4 pr-3">
-                <div class="font-medium">
-                  {{ d.keyring_name || d.keyring_id }}
-                  <span class="subtle">→ {{ d.volume }} on {{ d.env_name || d.env_id }}</span>
-                </div>
-                <div v-if="d.last_error" class="mt-0.5 truncate text-xs" :style="{ color: 'var(--danger)' }" :title="d.last_error">{{ d.last_error }}</div>
-              </td>
-              <td class="py-3 pr-3"><StatusPill :status="deliveryStatus(d)" /></td>
-              <td class="subtle hidden py-3 pr-3 text-right font-mono text-xs md:table-cell">
-                <time v-if="d.synced_at" :title="d.synced_at">{{ new Date(d.synced_at).toLocaleString() }}</time>
-                <span v-else>never</span>
-              </td>
-              <td class="py-3 pr-4 text-right">
-                <div v-if="canEdit" class="flex items-center justify-end gap-1">
-                  <BaseButton intent="secondary" size="xs" :disabled="syncDelivery.isPending.value" @click="syncDelivery.mutate(d.id)">
-                    <AppIcon name="restart" class="size-3" />
-                    Sync now
-                  </BaseButton>
-                  <BaseButton intent="danger" size="xs" :disabled="removeDelivery.isPending.value" @click="onRemoveDelivery(d)">
-                    <AppIcon name="trash" class="size-3.5" />
-                  </BaseButton>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <DataTable v-if="deliveriesLoading" :columns="deliveryColumns" :rows="[]" :row-key="() => ''" loading />
+
+      <DataTable v-else-if="deliveries?.length" :columns="deliveryColumns" :rows="deliveries" :row-key="(d) => d.id">
+        <template #cell-name="{ row: d }">
+          {{ d.keyring_name || d.keyring_id }}
+          <span class="subtle font-normal">→ {{ d.volume }} on {{ d.env_name || d.env_id }}</span>
+          <div v-if="d.last_error" class="mt-0.5 truncate text-xs font-normal" :style="{ color: 'var(--danger)' }" :title="d.last_error">{{ d.last_error }}</div>
+        </template>
+        <template #cell-status="{ row: d }"><StatusPill :status="deliveryStatus(d)" /></template>
+        <template #cell-synced="{ row: d }">
+          <time v-if="d.synced_at" class="subtle" :title="d.synced_at">{{ new Date(d.synced_at).toLocaleString() }}</time>
+          <span v-else class="subtle">never</span>
+        </template>
+        <template #cell-actions="{ row: d }">
+          <div v-if="canEdit" class="flex items-center justify-end gap-1">
+            <BaseButton intent="secondary" size="xs" :disabled="syncDelivery.isPending.value" @click="syncDelivery.mutate(d.id)">
+              <AppIcon name="restart" class="size-3" />
+              Sync now
+            </BaseButton>
+            <BaseButton intent="danger" size="xs" :disabled="removeDelivery.isPending.value" :aria-label="`Delete this delivery`" title="Delete" @click="onRemoveDelivery(d)">
+              <AppIcon name="trash" class="size-3.5" />
+            </BaseButton>
+          </div>
+        </template>
+      </DataTable>
       <p v-else-if="!addingDelivery" class="muted text-sm">No deliveries yet.</p>
     </section>
   </div>

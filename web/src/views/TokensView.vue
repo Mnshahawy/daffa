@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, h, ref } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { daffa, type APIToken } from '@/lib/api'
 import { toast } from '@mnshahawy/daffa-console-ui'
@@ -9,13 +9,14 @@ import { confirm } from '@mnshahawy/daffa-console-ui'
 import { AppIcon } from '@mnshahawy/daffa-console-ui'
 import { BaseButton } from '@mnshahawy/daffa-console-ui'
 import { EmptyState } from '@mnshahawy/daffa-console-ui'
+import { DataTable, defineColumns } from '@mnshahawy/daffa-console-ui'
 import TokenReveal from '@/components/TokenReveal.vue'
 
 const session = useSession()
 const qc = useQueryClient()
 const isAdmin = computed(() => session.can(Cap.UsersEdit))
 
-const { data: mine } = useQuery({ queryKey: ['tokens'], queryFn: daffa.myTokens })
+const { data: mine, isLoading } = useQuery({ queryKey: ['tokens'], queryFn: daffa.myTokens })
 const { data: all } = useQuery({
   queryKey: ['tokens-all'],
   queryFn: daffa.allTokens,
@@ -31,6 +32,38 @@ function refresh() {
   qc.invalidateQueries({ queryKey: ['tokens'] })
   qc.invalidateQueries({ queryKey: ['tokens-all'] })
 }
+
+const mineColumns = defineColumns([
+  { key: 'name', label: 'Token', width: 'stretch', primary: true, truncate: true },
+  { key: 'expires', label: 'Expires', width: '8rem' },
+  { key: 'used', label: 'Last used', align: 'end', width: '12rem', hideBelow: 'md' },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
+const othersColumns = defineColumns([
+  mineColumns[0],
+  { key: 'owner', label: 'Owner', width: '12rem' },
+  ...mineColumns.slice(1),
+])
+
+// The two tables share their first and expiry cells; one definition so they cannot drift.
+// The revoke button was an unlabelled trash icon — no text, no aria-label — which a screen
+// reader announced as "button", on the one control on this page that kills a credential.
+const TokenIdentity = (p: { token: APIToken }) =>
+  h('span', [
+    p.token.name,
+    h('div', { class: 'subtle mt-0.5 truncate font-mono text-xs font-normal' }, `${p.token.prefix}…`),
+  ])
+TokenIdentity.props = ['token']
+
+const TokenExpiry = (p: { token: APIToken }) =>
+  p.token.expired
+    ? h('span', { style: { color: 'var(--danger)' }, class: 'font-medium' }, 'Expired')
+    : h(
+        'span',
+        { class: p.token.expires_at ? '' : 'subtle' },
+        p.token.expires_at ? new Date(p.token.expires_at).toLocaleDateString() : 'never',
+      )
+TokenExpiry.props = ['token']
 
 function when(ts?: string): string {
   return ts ? new Date(ts).toLocaleString() : 'never'
@@ -119,7 +152,7 @@ async function onRevoke(t: APIToken) {
       </form>
 
       <EmptyState
-        v-if="!mine?.length && !adding && !created"
+        v-if="!isLoading && !mine?.length && !adding && !created"
         icon="key"
         title="No API tokens yet"
         body="Mint one to let a script, CI job or curl call the API as you — no password in anyone's secret storage, revocable on its own, and every action it takes is attributed to it in the audit log."
@@ -132,35 +165,21 @@ async function onRevoke(t: APIToken) {
         </template>
       </EmptyState>
 
-      <div v-else-if="mine?.length" class="surface overflow-x-auto rounded-[var(--radius-card)]">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">Token</th>
-              <th class="eyebrow py-2 pr-3 text-left font-medium">Expires</th>
-              <th class="eyebrow hidden py-2 pr-3 text-right font-medium md:table-cell">Last used</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="t in mine" :key="t.id" class="border-b last:border-0" :style="{ borderColor: 'var(--border)' }">
-              <td class="max-w-0 py-3 pl-4 pr-3">
-                <div class="font-medium">{{ t.name }}</div>
-                <div class="subtle mt-0.5 truncate font-mono text-xs">{{ t.prefix }}…</div>
-              </td>
-              <td class="py-3 pr-3 text-xs" :style="t.expired ? { color: 'var(--danger)' } : {}">
-                {{ t.expired ? 'EXPIRED' : t.expires_at ? new Date(t.expires_at).toLocaleDateString() : 'never' }}
-              </td>
-              <td class="subtle hidden py-3 pr-3 text-right font-mono text-xs md:table-cell">{{ when(t.last_used_at) }}</td>
-              <td class="py-3 pr-4 text-right">
-                <BaseButton intent="danger" size="xs" :disabled="remove.isPending.value" @click="onRevoke(t)">
-                  <AppIcon name="trash" class="size-3.5" />
-                </BaseButton>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <!-- The empty state used to render while the list was still loading, so every visit
+           opened on "No API tokens yet" and then swapped it out. -->
+      <DataTable v-else-if="isLoading" :columns="mineColumns" :rows="[]" :row-key="() => ''" loading />
+
+      <DataTable v-else-if="mine?.length" :columns="mineColumns" :rows="mine" :row-key="(t) => t.id">
+        <template #cell-name="{ row: t }"><TokenIdentity :token="t" /></template>
+        <template #cell-expires="{ row: t }"><TokenExpiry :token="t" /></template>
+        <template #cell-used="{ row: t }"><span class="subtle">{{ when(t.last_used_at) }}</span></template>
+        <template #cell-actions="{ row: t }">
+          <BaseButton intent="danger" size="xs" :disabled="remove.isPending.value" @click="onRevoke(t)">
+            <AppIcon name="trash" class="size-3.5" />
+            Revoke
+          </BaseButton>
+        </template>
+      </DataTable>
     </section>
 
     <!-- Oversight, not impersonation: admins see that a token exists and can kill it;
@@ -174,44 +193,25 @@ async function onRevoke(t: APIToken) {
           once.
         </p>
       </div>
-      <div class="surface overflow-x-auto rounded-[var(--radius-card)]">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">Token</th>
-              <th class="eyebrow py-2 pr-3 text-left font-medium">Owner</th>
-              <th class="eyebrow py-2 pr-3 text-left font-medium">Expires</th>
-              <th class="eyebrow hidden py-2 pr-3 text-right font-medium md:table-cell">Last used</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="t in others" :key="t.id" class="border-b last:border-0" :style="{ borderColor: 'var(--border)' }">
-              <td class="max-w-0 py-3 pl-4 pr-3">
-                <div class="font-medium">{{ t.name }}</div>
-                <div class="subtle mt-0.5 truncate font-mono text-xs">{{ t.prefix }}…</div>
-              </td>
-              <td class="py-3 pr-3 text-xs">
-                {{ t.user_label || t.user_id }}
-                <span
-                  v-if="t.user_kind === 'bot'"
-                  class="subtle ml-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px]"
-                  :style="{ borderColor: 'var(--border)' }"
-                >bot</span>
-              </td>
-              <td class="py-3 pr-3 text-xs" :style="t.expired ? { color: 'var(--danger)' } : {}">
-                {{ t.expired ? 'EXPIRED' : t.expires_at ? new Date(t.expires_at).toLocaleDateString() : 'never' }}
-              </td>
-              <td class="subtle hidden py-3 pr-3 text-right font-mono text-xs md:table-cell">{{ when(t.last_used_at) }}</td>
-              <td class="py-3 pr-4 text-right">
-                <BaseButton intent="danger" size="xs" :disabled="remove.isPending.value" @click="onRevoke(t)">
-                  <AppIcon name="trash" class="size-3.5" />
-                </BaseButton>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <DataTable :columns="othersColumns" :rows="others" :row-key="(t) => t.id">
+        <template #cell-name="{ row: t }"><TokenIdentity :token="t" /></template>
+        <template #cell-owner="{ row: t }">
+          {{ t.user_label || t.user_id }}
+          <span
+            v-if="t.user_kind === 'bot'"
+            class="subtle ml-1 rounded-md border px-1.5 py-0.5 font-mono text-[10px]"
+            :style="{ borderColor: 'var(--border)' }"
+          >bot</span>
+        </template>
+        <template #cell-expires="{ row: t }"><TokenExpiry :token="t" /></template>
+        <template #cell-used="{ row: t }"><span class="subtle">{{ when(t.last_used_at) }}</span></template>
+        <template #cell-actions="{ row: t }">
+          <BaseButton intent="danger" size="xs" :disabled="remove.isPending.value" @click="onRevoke(t)">
+            <AppIcon name="trash" class="size-3.5" />
+            Revoke
+          </BaseButton>
+        </template>
+      </DataTable>
     </section>
   </div>
 </template>
