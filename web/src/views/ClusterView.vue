@@ -426,13 +426,15 @@ const nodeColumns = defineColumns([
   { key: 'actions', label: 'Actions', hideLabel: true, align: 'end' },
 ])
 
-// The selected machine wears the accent bar. Rows are keyboard-reachable now (Tab, then Enter):
-// the old table answered only to a mouse click, so on a multi-node Swarm a keyboard could not
-// point this page at any machine but the manager.
-const nodeRowClass = (n: ClusterNode) =>
-  multiNode.value && n.node_id === activeNode.value
-    ? 'bg-[var(--accent-soft)] shadow-[inset_3px_0_0_0_var(--accent)]'
-    : undefined
+// The selected machine is the table's `current` row (accent edge, aria-current). Rows are
+// keyboard-reachable now (Tab, then Enter): the old table answered only to a mouse click, so on
+// a multi-node Swarm a keyboard could not point this page at any machine but the manager.
+const nodeKey = (n: ClusterNode) => n.swarm_node_id || n.node_id || n.name
+const currentNode = computed(() => {
+  if (!multiNode.value) return null
+  const n = nodes.value?.find((x) => x.node_id === activeNode.value)
+  return n ? nodeKey(n) : null
+})
 const nodeRowHandlers = computed(() =>
   multiNode.value ? { row: (n: ClusterNode) => selectNode(n.node_id) } : {},
 )
@@ -574,8 +576,8 @@ const instruments = computed<{ label: string; value: string; of?: string }[]>(()
         <DataTable
           :columns="nodeColumns"
           :rows="nodes"
-          :row-key="(n) => n.swarm_node_id || n.node_id || n.name"
-          :row-class="nodeRowClass"
+          :row-key="nodeKey"
+          :current="currentNode"
           :row-clickable="(n) => !!n.node_id"
           v-on="nodeRowHandlers"
         >

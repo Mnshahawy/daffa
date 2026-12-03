@@ -10,6 +10,7 @@ import {
   EmptyState,
   CopyButton,
   KeyValueList,
+  Skeleton,
   type Fact,
   type KeyValue,
 } from '@mnshahawy/daffa-console-ui'
@@ -213,11 +214,11 @@ async function askRedeploy() {
   <!-- The page's shape while it loads, not a line of text in the corner. -->
   <div v-if="isLoading" aria-busy="true">
     <div class="mb-6 space-y-2">
-      <div class="h-3 w-24 animate-pulse rounded bg-[var(--surface-sunken)]" />
-      <div class="h-6 w-48 animate-pulse rounded bg-[var(--surface-sunken)]" />
-      <div class="h-3 w-72 animate-pulse rounded bg-[var(--surface-sunken)]" />
+      <Skeleton width="6rem" />
+      <Skeleton width="12rem" height="h-6" />
+      <Skeleton width="18rem" />
     </div>
-    <div class="h-64 w-full animate-pulse rounded-[var(--radius-card)] bg-[var(--surface-sunken)]" />
+    <Skeleton height="h-64" class="[&>span]:rounded-[var(--radius-card)]" />
   </div>
 
   <div v-else-if="dep">

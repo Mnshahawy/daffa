@@ -49,8 +49,14 @@ function activeVersion(k: Keyring): KeyringVersion | undefined {
 
 const adding = ref(false)
 
-// The keyrings table stays hand-built: its rows open an inline version timeline, which a
-// DataTable row cannot carry. Deliveries are a flat list and use the kit table.
+const keyringColumns = defineColumns([
+  { key: 'name', label: 'Keyring', width: 'stretch', primary: true },
+  { key: 'rotation', label: 'Rotation', width: '12rem' },
+  { key: 'current', label: 'Current version', align: 'end', width: '11rem', hideBelow: 'md' },
+  { key: 'versions', label: 'Versions', align: 'end', width: '6rem' },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
+
 const deliveryColumns = defineColumns([
   { key: 'name', label: 'Delivery', width: 'stretch', primary: true, truncate: true },
   { key: 'status', label: 'Status', width: '8rem' },
@@ -159,8 +165,9 @@ async function onRemoveKeyring(k: Keyring) {
   if (ok) removeKeyring.mutate(k.id)
 }
 
-/** Which keyring's version timeline is unfolded. */
-const openTimeline = ref<string | null>(null)
+/** Which keyrings' version timelines are unfolded. Several at once: comparing two keyrings'
+ *  versions side by side is a reason to open them. */
+const openTimelines = ref(new Set<string | number>())
 
 // ── deliveries ──────────────────────────────────────────────────────────────────
 
@@ -282,8 +289,7 @@ async function onRemoveDelivery(d: KeyringDelivery) {
         </p>
       </form>
 
-      <!-- The empty state used to show while the list was still loading. -->
-      <p v-if="keyringsLoading" class="sr-only" role="status">Loading keyrings</p>
+      <DataTable v-if="keyringsLoading" :columns="keyringColumns" :rows="[]" :row-key="() => ''" loading />
 
       <EmptyState
         v-else-if="!keyrings?.length && !adding"
@@ -299,112 +305,120 @@ async function onRemoveDelivery(d: KeyringDelivery) {
         </template>
       </EmptyState>
 
-      <div v-else-if="keyrings?.length" class="surface overflow-x-auto rounded-[var(--radius-card)]">
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-              <th class="eyebrow px-4 py-2 text-left font-medium">Keyring</th>
-              <th class="eyebrow py-2 pr-3 text-left font-medium">Rotation</th>
-              <th class="eyebrow hidden py-2 pr-3 text-right font-medium md:table-cell">Current version</th>
-              <th class="eyebrow py-2 pr-3 text-right font-medium">Versions</th>
-              <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            <template v-for="k in keyrings" :key="k.id">
-              <tr class="border-b last:border-0" :style="{ borderColor: 'var(--border)' }">
-                <td class="max-w-0 py-3 pl-4 pr-3">
-                  <div class="font-medium">{{ k.name }}</div>
-                  <div class="subtle mt-0.5 truncate font-mono text-xs">
-                    {{ k.name }}.json · {{ k.name }}.current.key
-                  </div>
-                </td>
-                <td class="py-3 pr-3"><StatusPill :status="keyringStatus(k)" /></td>
-                <td class="subtle hidden py-3 pr-3 text-right font-mono text-xs md:table-cell">
-                  <template v-if="activeVersion(k)">
-                    {{ activeVersion(k)!.id }}
-                    <span class="ml-1">({{ age(activeVersion(k)!.created_at) }})</span>
-                  </template>
-                  <span v-else>—</span>
-                </td>
-                <td class="subtle py-3 pr-3 text-right font-mono text-xs">
-                  <button
-                    class="underline decoration-dotted underline-offset-2"
-                    :aria-expanded="openTimeline === k.id"
-                    :aria-label="`${k.versions.length} versions of ${k.name}: show the timeline`"
-                    @click="openTimeline = openTimeline === k.id ? null : k.id"
-                  >
-                    {{ k.versions.length }}
-                  </button>
-                </td>
-                <td class="py-3 pr-4 text-right">
-                  <div v-if="canEdit" class="flex items-center justify-end gap-1">
-                    <BaseButton intent="secondary" size="xs" :disabled="rotate.isPending.value" @click="onRotate(k)">
-                      <AppIcon name="restart" class="size-3" />
-                      Rotate
-                    </BaseButton>
-                    <BaseButton intent="danger" size="xs" :disabled="removeKeyring.isPending.value" :aria-label="`Delete ${k.name}`" title="Delete" @click="onRemoveKeyring(k)">
-                      <AppIcon name="trash" class="size-3.5" />
-                    </BaseButton>
-                  </div>
-                </td>
-              </tr>
+      <!-- The whole row opens the version timeline. It used to hang off the version COUNT alone —
+           a dotted-underlined digit, the smallest target on the row and not one anybody reads as
+           a control — so the timeline, which is where the kid an application stored stays
+           findable forever, was effectively hidden. The count still toggles it, for anyone who
+           learned that. -->
+      <DataTable
+        v-else-if="keyrings?.length"
+        v-model:expanded="openTimelines"
+        :columns="keyringColumns"
+        :rows="keyrings"
+        :row-key="(k) => k.id"
+      >
+        <template #cell-name="{ row: k }">
+          {{ k.name }}
+          <div class="subtle mt-0.5 truncate font-mono text-xs font-normal">
+            {{ k.name }}.json · {{ k.name }}.current.key
+          </div>
+        </template>
 
-              <!-- The version timeline: the kid an app stored is findable here forever. -->
-              <tr v-if="openTimeline === k.id" class="border-b last:border-0" :style="{ borderColor: 'var(--border)' }">
-                <td colspan="5" class="px-4 pb-4 pt-1" :style="{ background: 'var(--surface-sunken)' }">
-                  <div class="space-y-1.5 pt-3">
-                    <div
-                      v-for="v in k.versions"
-                      :key="v.id"
-                      class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
-                    >
-                      <code class="font-mono">{{ v.id }}</code>
-                      <StatusPill
-                        :status="
-                          v.state === 'active'
-                            ? { tone: 'success', label: 'Active' }
-                            : v.state === 'decrypt_only'
-                              ? { tone: 'accent', label: 'Decrypt only' }
-                              : { tone: 'neutral', label: 'Retired' }
-                        "
-                      />
-                      <span class="subtle">created {{ new Date(v.created_at).toLocaleDateString() }}</span>
-                      <BaseButton
-                        v-if="canEdit && v.state === 'decrypt_only'"
-                        intent="danger"
-                        size="xs"
-                        :disabled="retire.isPending.value"
-                        @click="onRetire(k, v)"
-                      >
-                        Retire
-                      </BaseButton>
-                    </div>
-                    <div v-if="canEdit" class="flex items-center gap-2 pt-2 text-xs">
-                      <label :for="`kr-sched-${k.id}`" class="subtle">Rotate every</label>
-                      <input
-                        :id="`kr-sched-${k.id}`"
-                        :value="k.rotate_days"
-                        type="number"
-                        min="0"
-                        class="field w-20 py-1 text-xs"
-                        data-cursor="text"
-                        @change="
-                          updateSchedule.mutate({
-                            id: k.id,
-                            rotate_days: Number(($event.target as HTMLInputElement).value),
-                          })
-                        "
-                      />
-                      <span class="subtle">days (0 = manual)</span>
-                    </div>
-                  </div>
-                </td>
-              </tr>
-            </template>
-          </tbody>
-        </table>
-      </div>
+        <template #cell-rotation="{ row: k }"><StatusPill :status="keyringStatus(k)" /></template>
+
+        <template #cell-current="{ row: k }">
+          <template v-if="activeVersion(k)">
+            <span class="font-mono text-xs">{{ activeVersion(k)!.id }}</span>
+            <span class="subtle ml-1 text-xs">({{ age(activeVersion(k)!.created_at) }})</span>
+          </template>
+          <span v-else class="subtle">—</span>
+        </template>
+
+        <template #cell-versions="{ row: k, expanded, toggle }">
+          <button
+            type="button"
+            class="subtle font-mono text-xs underline decoration-dotted underline-offset-2"
+            :aria-expanded="expanded"
+            :aria-label="`${k.versions.length} version${k.versions.length === 1 ? '' : 's'} of ${k.name}: ${expanded ? 'hide' : 'show'} the timeline`"
+            @click="toggle()"
+          >
+            {{ k.versions.length }}
+          </button>
+        </template>
+
+        <template #cell-actions="{ row: k }">
+          <div v-if="canEdit" class="flex items-center justify-end gap-1">
+            <!-- Spins on its own row only: one rotation in flight used to grey out Rotate on
+                 every keyring, which read as "rotation is unavailable" rather than "busy here". -->
+            <BaseButton
+              intent="secondary"
+              size="xs"
+              :loading="rotate.isPending.value && rotate.variables.value === k.id"
+              :disabled="rotate.isPending.value && rotate.variables.value !== k.id"
+              @click="onRotate(k)"
+            >
+              <AppIcon v-if="!(rotate.isPending.value && rotate.variables.value === k.id)" name="restart" class="size-3" />
+              Rotate
+            </BaseButton>
+            <BaseButton
+              intent="danger"
+              size="xs"
+              :loading="removeKeyring.isPending.value && removeKeyring.variables.value === k.id"
+              :aria-label="`Delete ${k.name}`"
+              title="Delete"
+              @click="onRemoveKeyring(k)"
+            >
+              <AppIcon name="trash" class="size-3.5" />
+            </BaseButton>
+          </div>
+        </template>
+
+        <!-- The version timeline: the kid an app stored is findable here forever. -->
+        <template #expanded="{ row: k }">
+          <div class="space-y-1.5 pt-2">
+            <div v-for="v in k.versions" :key="v.id" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <code class="font-mono">{{ v.id }}</code>
+              <StatusPill
+                :status="
+                  v.state === 'active'
+                    ? { tone: 'success', label: 'Active' }
+                    : v.state === 'decrypt_only'
+                      ? { tone: 'accent', label: 'Decrypt only' }
+                      : { tone: 'neutral', label: 'Retired' }
+                "
+              />
+              <span class="subtle">created {{ new Date(v.created_at).toLocaleDateString() }}</span>
+              <BaseButton
+                v-if="canEdit && v.state === 'decrypt_only'"
+                intent="danger"
+                size="xs"
+                :loading="retire.isPending.value && retire.variables.value?.vid === v.id"
+                @click="onRetire(k, v)"
+              >
+                Retire
+              </BaseButton>
+            </div>
+            <div v-if="canEdit" class="flex items-center gap-2 pt-2 text-xs">
+              <label :for="`kr-sched-${k.id}`" class="subtle">Rotate every</label>
+              <input
+                :id="`kr-sched-${k.id}`"
+                :value="k.rotate_days"
+                type="number"
+                min="0"
+                class="field w-20 py-1 text-xs"
+                data-cursor="text"
+                @change="
+                  updateSchedule.mutate({
+                    id: k.id,
+                    rotate_days: Number(($event.target as HTMLInputElement).value),
+                  })
+                "
+              />
+              <span class="subtle">days (0 = manual)</span>
+            </div>
+          </div>
+        </template>
+      </DataTable>
     </section>
 
     <!-- ── deliveries ──────────────────────────────────────────────────────── -->

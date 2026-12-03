@@ -59,8 +59,10 @@ const columns = defineColumns([
 // wash has to stay FAINT, because a page of refusals is the normal shape of a brute-force
 // attempt, and at any real strength the rows fuse into one red slab with no borders and no
 // countable edges. The rule is what you scan; the wash only groups.
-const deniedRow =
-  'bg-[color-mix(in_oklch,var(--danger)_7%,transparent)] shadow-[inset_2px_0_0_var(--danger)]'
+const deniedRow = {
+  background: 'color-mix(in oklch, var(--danger) 7%, transparent)',
+  boxShadow: 'inset 2px 0 0 var(--danger)',
+}
 
 // Entries have no id; the timestamp plus what happened is unique enough for a key, and the
 // index is appended for the rare same-instant duplicate (two refused logins in one tick).
@@ -217,7 +219,7 @@ function detailPairs(detail?: string): [string, string][] {
       :columns="columns"
       :rows="shown"
       :row-key="rowKey"
-      :row-class="(e) => (e.outcome === 'denied' ? deniedRow : undefined)"
+      :row-style="(e) => (e.outcome === 'denied' ? deniedRow : undefined)"
       compact
     >
       <template #cell-at="{ row: e }">

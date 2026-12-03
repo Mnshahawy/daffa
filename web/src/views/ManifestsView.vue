@@ -109,7 +109,7 @@ const summaryChips = computed<Status[]>(() => {
 
 const columns = defineColumns([
   { key: 'mode', label: 'Mode', width: '6rem' },
-  { key: 'name', label: 'Manifest', width: 'stretch', primary: true },
+  { key: 'name', label: 'Manifest', width: 'stretch', primary: true, link: true },
   { key: 'doc', label: 'Document', width: '8rem', hideBelow: 'md', mono: true },
   { key: 'who', label: 'Who', width: '9rem', hideBelow: 'sm' },
   { key: 'when', label: 'When', align: 'end', width: '7rem' },
@@ -164,7 +164,7 @@ async function select(id: string) {
         :columns="columns"
         :rows="applies"
         :row-key="(a) => a.id"
-        :row-class="(a) => (a.id === selectedId ? 'bg-[var(--surface-sunken)]' : undefined)"
+        :current="selectedId"
         @row="(a) => select(a.id)"
       >
         <template #cell-mode="{ row: a }"><StatusPill :status="modeStatus(a)" /></template>

@@ -20,6 +20,7 @@ import {
   DetailHeader,
   EmptyState,
   Select,
+  Skeleton,
   StatusPill,
   Tabs,
   defineColumns,
@@ -68,6 +69,9 @@ const tabs = computed<PageTab[]>(() => [
     key: 'containers',
     label: 'Containers',
     hidden: !session.can(Cap.ContainersView, stack.value?.env_id),
+    // The panel holds live streams (stats, logs, a shell); left hidden, they would keep running
+    // behind the Environment editor. The other tabs stay mounted so a half-typed edit survives.
+    unmount: true,
   },
   // The count says there is history before you open it — and a deploy that is running right now
   // is the one number on this strip worth colouring.
@@ -576,14 +580,14 @@ function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): str
 </script>
 
 <template>
-  <!-- The page's shape while it loads (no kit skeleton block exists yet; same bars DataTable draws). -->
+  <!-- The page's shape while it loads, not a line of text in the corner. -->
   <div v-if="isLoading" aria-busy="true">
     <div class="mb-6 space-y-2">
-      <div class="animate-pulse rounded bg-[var(--surface-sunken)] h-3 w-16" />
-      <div class="animate-pulse rounded bg-[var(--surface-sunken)] h-6 w-56" />
-      <div class="animate-pulse rounded bg-[var(--surface-sunken)] h-3 w-80" />
+      <Skeleton width="4rem" />
+      <Skeleton width="14rem" height="h-6" />
+      <Skeleton width="20rem" />
     </div>
-    <div class="animate-pulse rounded bg-[var(--surface-sunken)] h-48 w-full" />
+    <Skeleton height="h-48" class="[&>span]:rounded-[var(--radius-card)]" />
   </div>
 
   <!-- A stack id that names nothing (deleted, or a stale link) used to render a blank page: the
@@ -837,10 +841,8 @@ function triggeredBy(d: { trigger_kind: string; started_by_name?: string }): str
             Open full page
           </RouterLink>
         </div>
-        <!-- Only while this tab is open: the panel holds live streams (stats, logs, a shell), and
-             a hidden one would keep them running behind the Environment editor. -->
         <ContainerPanel
-          v-if="currentContainer && tab === 'containers'"
+          v-if="currentContainer"
           :key="currentContainer.container"
           :env="stack!.env_id"
           :id="currentContainer.container"

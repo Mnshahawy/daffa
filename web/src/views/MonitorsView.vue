@@ -513,7 +513,8 @@ const recoveredStatus: Status = { tone: 'success', label: 'Recovered' }
         :loading="monitorsLoading"
         :error="monitorsError ? 'Could not load the monitors.' : undefined"
         :skeleton-rows="3"
-        :row-class="(m) => (editing === m.id ? 'bg-[var(--accent-soft)]' : !m.enabled ? 'opacity-60' : undefined)"
+        :current="editing"
+        :row-class="(m) => (!m.enabled && editing !== m.id ? 'opacity-60' : undefined)"
         @retry="refetchMonitors()"
       >
         <template #cell-state="{ row: m }"><StatusPill :status="monitorState(m)" /></template>

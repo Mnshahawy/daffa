@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { ApiError, daffa, type GitCredential } from '@/lib/api'
 import { confirm } from '@mnshahawy/daffa-console-ui'
@@ -11,6 +11,7 @@ import { AppIcon } from '@mnshahawy/daffa-console-ui'
 import { BaseButton } from '@mnshahawy/daffa-console-ui'
 import { EmptyState } from '@mnshahawy/daffa-console-ui'
 import { Select } from '@mnshahawy/daffa-console-ui'
+import { DataTable, defineColumns } from '@mnshahawy/daffa-console-ui'
 
 const qc = useQueryClient()
 const session = useSession()
@@ -146,25 +147,39 @@ const remove = useMutation({
 // ── test a credential against a repo (ls-remote, no clone) ──────────────────────
 // The credential stores no URL, so testing needs one: the operator names any repo the
 // credential should be able to read, and Daffa lists its refs with the credential.
-const testingId = ref<string | null>(null)
+const testing = ref(new Set<string | number>())
 const testUrl = ref('')
-const testResult = ref<{ ok: boolean; error?: string } | null>(null)
+// Tagged with the credential it answers for. Untagged, a slow test on one credential that
+// finished after you had opened another printed its verdict under the wrong one.
+const testResult = ref<{ id: string; ok: boolean; error?: string } | null>(null)
+const testInput = ref<HTMLInputElement | HTMLInputElement[]>()
 
-function openTest(c: GitCredential) {
-  testingId.value = testingId.value === c.id ? null : c.id
+// A fresh box for each credential, with the cursor in it: opening the test is asking to type a URL.
+watch(testing, (open) => {
   testUrl.value = ''
   testResult.value = null
-}
+  if (open.size === 0) return
+  void nextTick(() => {
+    const el = Array.isArray(testInput.value) ? testInput.value[0] : testInput.value
+    el?.focus()
+  })
+})
 
 const test = useMutation({
   mutationFn: (id: string) => daffa.testGitCredential(id, { url: testUrl.value.trim() }),
-  onSuccess: (resp) => {
-    testResult.value = resp
+  onSuccess: (resp, id) => {
+    testResult.value = { id, ...resp }
   },
-  onError: (e) => {
-    testResult.value = { ok: false, error: e instanceof ApiError ? e.message : 'Could not run the test.' }
+  onError: (e, id) => {
+    testResult.value = { id, ok: false, error: e instanceof ApiError ? e.message : 'Could not run the test.' }
   },
 })
+
+const columns = defineColumns([
+  { key: 'name', label: 'Credential', width: 'stretch', primary: true },
+  { key: 'in_use', label: 'In use', align: 'end', width: '7rem', hideBelow: 'md' },
+  { key: 'actions', label: 'Actions', hideLabel: true, align: 'end', reveal: true },
+])
 
 async function onRemove(c: GitCredential) {
   if (c.in_use > 0) {
@@ -407,7 +422,7 @@ async function onRemove(c: GitCredential) {
       </BaseButton>
     </form>
 
-    <p v-if="isLoading" class="muted text-sm">Loading…</p>
+    <DataTable v-if="isLoading" :columns="columns" :rows="[]" :row-key="() => ''" loading />
 
     <EmptyState
       v-else-if="!creds?.length"
@@ -423,103 +438,84 @@ async function onRemove(c: GitCredential) {
       </template>
     </EmptyState>
 
-    <div v-else class="surface overflow-x-auto rounded-[var(--radius-card)]">
-      <table class="w-full text-sm">
-        <thead>
-          <tr class="border-b" :style="{ borderColor: 'var(--border)' }">
-            <th class="eyebrow px-4 py-2 text-left font-medium">Credential</th>
-            <th class="eyebrow hidden py-2 pr-4 text-right font-medium md:table-cell">In use</th>
-            <th class="eyebrow py-2 pr-4 text-right font-medium">Actions</th>
-          </tr>
-        </thead>
-
-        <tbody>
-          <template v-for="c in creds" :key="c.id">
-            <tr
-              class="border-b transition hover:bg-[var(--surface-sunken)]"
-              :class="{ 'last:border-0': testingId !== c.id }"
-              :style="{ borderColor: 'var(--border)' }"
-            >
-              <td class="py-3 pl-4 pr-4">
-                <div class="font-medium">{{ c.name }}</div>
-                <div class="subtle mt-0.5 text-xs">
-                  <template v-if="c.kind === 'ssh'">
-                    SSH key<template v-if="c.ssh_key_name"> · {{ c.ssh_key_name }}</template>
-                  </template>
-                  <template v-else>Access token</template>
-                  <span v-if="c.kind === 'ssh' && !c.pinned" :style="{ color: 'var(--warn)' }">
-                    · host key not pinned
-                  </span>
-                </div>
-              </td>
-
-              <td class="subtle hidden py-3 pr-4 text-right font-mono text-xs md:table-cell">
-                {{ c.in_use }} stack{{ c.in_use === 1 ? '' : 's' }}
-              </td>
-
-              <td class="py-3 pr-4 text-right">
-                <div class="flex items-center justify-end gap-1">
-                  <BaseButton
-                    v-if="canEdit"
-                    :intent="testingId === c.id ? 'primary' : 'secondary'"
-                    size="xs"
-                    @click="openTest(c)"
-                  >
-                    Test
-                  </BaseButton>
-                  <BaseButton
-                    v-if="canEdit"
-                    intent="danger"
-                    size="xs"
-                    :disabled="remove.isPending.value"
-                    @click="onRemove(c)"
-                  >
-                    <AppIcon name="trash" class="size-3.5" />
-                    Delete
-                  </BaseButton>
-                </div>
-              </td>
-            </tr>
-
-            <!-- Test panel: the credential carries no URL, so name a repo it should be able
-                 to read; Daffa runs ls-remote (no clone) with it. -->
-            <tr
-              v-if="testingId === c.id"
-              class="border-b last:border-0"
-              :style="{ borderColor: 'var(--border)', background: 'var(--surface-sunken)' }"
-            >
-              <td colspan="3" class="px-4 py-3">
-                <form class="flex flex-wrap items-center gap-2" @submit.prevent="test.mutate(c.id)">
-                  <input
-                    v-model="testUrl"
-                    required
-                    placeholder="https://git.example.com/me/repo.git"
-                    class="field w-full min-w-0 flex-1 font-mono text-xs sm:w-auto"
-                    data-cursor="text"
-                  />
-                  <BaseButton type="submit" intent="primary" size="sm" :loading="test.isPending.value">
-                    Test access
-                  </BaseButton>
-                </form>
-                <p
-                  v-if="testResult"
-                  class="mt-2 text-xs"
-                  :style="{ color: testResult.ok ? 'var(--success)' : 'var(--danger)' }"
-                >
-                  <template v-if="testResult.ok">
-                    ✓ Reachable — the credential can read this repository.
-                  </template>
-                  <template v-else>✗ {{ testResult.error }}</template>
-                </p>
-                <p class="subtle mt-1 text-xs">
-                  Runs <code class="font-mono">ls-remote</code> with this credential — no clone. Use
-                  any repository the credential should be able to read.
-                </p>
-              </td>
-            </tr>
+    <!-- With edit rights the whole row opens the access test (one at a time: each is its own
+         little form, and two open test boxes on one list invite testing the wrong one). A
+         view-only operator cannot run the test, so their rows open nothing. -->
+    <DataTable
+      v-else
+      v-model:expanded="testing"
+      :columns="columns"
+      :rows="creds"
+      :row-key="(c) => c.id"
+      :row-clickable="() => canEdit"
+      expand-one
+    >
+      <template #cell-name="{ row: c }">
+        {{ c.name }}
+        <div class="subtle mt-0.5 text-xs font-normal">
+          <template v-if="c.kind === 'ssh'">
+            SSH key<template v-if="c.ssh_key_name"> · {{ c.ssh_key_name }}</template>
           </template>
-        </tbody>
-      </table>
-    </div>
+          <template v-else>Access token</template>
+          <span v-if="c.kind === 'ssh' && !c.pinned" :style="{ color: 'var(--warn)' }">
+            · host key not pinned
+          </span>
+        </div>
+      </template>
+
+      <template #cell-in_use="{ row: c }">
+        <span class="subtle text-xs">{{ c.in_use }} stack{{ c.in_use === 1 ? '' : 's' }}</span>
+      </template>
+
+      <template #cell-actions="{ row: c, expanded, toggle }">
+        <div v-if="canEdit" class="flex items-center justify-end gap-1">
+          <BaseButton :intent="expanded ? 'primary' : 'secondary'" size="xs" :aria-expanded="expanded" @click="toggle()">
+            Test
+          </BaseButton>
+          <BaseButton
+            intent="danger"
+            size="xs"
+            :loading="remove.isPending.value && remove.variables.value === c.id"
+            :aria-label="`Delete ${c.name}`"
+            @click="onRemove(c)"
+          >
+            <AppIcon name="trash" class="size-3.5" />
+            Delete
+          </BaseButton>
+        </div>
+      </template>
+
+      <!-- The credential carries no URL, so name a repo it should be able to read; Daffa runs
+           ls-remote (no clone) with it. -->
+      <template #expanded="{ row: c }">
+        <form class="flex flex-wrap items-center gap-2 pt-2" @submit.prevent="test.mutate(c.id)">
+          <input
+            ref="testInput"
+            v-model="testUrl"
+            required
+            :aria-label="`Repository to test ${c.name} against`"
+            placeholder="https://git.example.com/me/repo.git"
+            class="field w-full min-w-0 flex-1 font-mono text-xs sm:w-auto"
+            data-cursor="text"
+          />
+          <BaseButton type="submit" intent="primary" size="sm" :loading="test.isPending.value">
+            Test access
+          </BaseButton>
+        </form>
+        <p
+          v-if="testResult && testResult.id === c.id"
+          class="mt-2 text-xs"
+          role="status"
+          :style="{ color: testResult.ok ? 'var(--success)' : 'var(--danger)' }"
+        >
+          <template v-if="testResult.ok">✓ Reachable — the credential can read this repository.</template>
+          <template v-else>✗ {{ testResult.error }}</template>
+        </p>
+        <p class="subtle mt-1 text-xs">
+          Runs <code class="font-mono">ls-remote</code> with this credential — no clone. Use any
+          repository the credential should be able to read.
+        </p>
+      </template>
+    </DataTable>
   </div>
 </template>

@@ -220,7 +220,7 @@ async function remove(r: Role) {
       :row-key="(r) => r.id"
       :loading="isLoading"
       :error="rolesError ? 'Could not load the roles.' : undefined"
-      :row-class="(r) => (editing?.id === r.id ? 'bg-[var(--accent-soft)]' : '')"
+      :current="editing?.id"
       @retry="refetch()"
     >
       <template #cell-name="{ row: r }">

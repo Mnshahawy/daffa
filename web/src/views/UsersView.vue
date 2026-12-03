@@ -10,10 +10,11 @@ import {
   AppIcon,
   BaseButton,
   DataTable,
-  DropdownMenu,
   EmptyState,
   Modal,
+  RowMenu,
   StatusPill,
+  type RowAction,
   confirm,
   defineColumns,
   toast,
@@ -44,15 +45,8 @@ const columns = computed(() =>
 // ten people was fifty controls, one of them red on every line, and the eye could not find the
 // row it came for. One verb stays inline (roles: the thing an admin changes most); the rest go
 // behind the kebab, still in the colour of what they cost.
-interface RowAction {
-  id: string
-  label: string
-  icon: 'key' | 'mail' | 'pencil' | 'pause' | 'play' | 'trash'
-  tone?: 'warn' | 'danger'
-  run: () => void
-}
 function actionsFor(u: User): RowAction[] {
-  const out: RowAction[] = []
+  const out: RowAction[] = [{ id: 'roles', label: 'Roles', inline: true, run: () => startRoles(u) }]
   if (u.kind === 'bot') {
     out.push({ id: 'tokens', label: `Tokens (${tokensOf(u).length})`, icon: 'key', run: () => startTokens(u) })
   }
@@ -67,9 +61,9 @@ function actionsFor(u: User): RowAction[] {
   out.push(
     u.disabled
       ? { id: 'enable', label: 'Enable', icon: 'play', run: () => toggleDisabled(u) }
-      : { id: 'disable', label: 'Disable', icon: 'pause', tone: 'warn', run: () => toggleDisabled(u) },
+      : { id: 'disable', label: 'Disable', icon: 'pause', intent: 'caution', run: () => toggleDisabled(u) },
   )
-  out.push({ id: 'delete', label: u.kind === 'bot' ? 'Delete bot' : 'Delete user', icon: 'trash', tone: 'danger', run: () => remove(u) })
+  out.push({ id: 'delete', label: u.kind === 'bot' ? 'Delete bot' : 'Delete user', icon: 'trash', intent: 'danger', run: () => remove(u) })
   return out
 }
 // Needed to offer roles when creating or granting. Someone with users.edit but not
@@ -489,7 +483,7 @@ async function revokeToken(u: User, t: APIToken) {
           >
             {{ describe(r.name, r.env_name) }}
             <!-- Locked: the provider grants it, and it comes back on the next login. -->
-            <AppIcon v-if="r.source === 'oidc'" name="shield" class="size-3 opacity-70" />
+            <AppIcon v-if="r.source === 'oidc'" name="lock" class="size-3 opacity-70" />
           </span>
           <span v-if="!u.roles.length" class="text-xs" :style="{ color: 'var(--warn)' }">
             {{
@@ -517,30 +511,7 @@ async function revokeToken(u: User, t: APIToken) {
       </template>
 
       <template #cell-actions="{ row: u }">
-        <div class="flex items-center justify-end gap-1">
-          <BaseButton intent="ghost" size="xs" @click="startRoles(u)">Roles</BaseButton>
-          <DropdownMenu align="right">
-            <template #trigger>
-              <span
-                class="btn btn-ghost btn-xs btn-icon"
-                :aria-label="`More actions for ${u.label}`"
-                title="More actions"
-              >
-                <AppIcon name="more" class="size-3.5" />
-              </span>
-            </template>
-            <button
-              v-for="a in actionsFor(u)"
-              :key="a.id"
-              class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition hover:bg-[var(--surface-sunken)]"
-              :style="a.tone ? { color: a.tone === 'danger' ? 'var(--danger)' : 'var(--warn)' } : undefined"
-              @click="a.run()"
-            >
-              <AppIcon :name="a.icon" class="size-3.5" />
-              {{ a.label }}
-            </button>
-          </DropdownMenu>
-        </div>
+        <RowMenu :actions="actionsFor(u)" :name="u.label" />
       </template>
     </DataTable>
 

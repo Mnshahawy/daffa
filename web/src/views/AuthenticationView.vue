@@ -542,6 +542,7 @@ function roleName(id: string): string {
       :loading="isLoading"
       :error="providersError ? 'Could not load the identity providers.' : undefined"
       :skeleton-rows="2"
+      :current="editing?.id"
       @retry="refetch()"
     >
       <template #cell-status="{ row: p }">
