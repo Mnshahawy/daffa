@@ -49,7 +49,7 @@ the copies drifting.
   `hideBelow` / `hideLabel` / `reveal` (hover-only row actions), rows that open in place
   (`#expanded` + `v-model:expanded`, `expandOne`), a `current` row (accent edge,
   `aria-current`), `rowStyle`, display-only order (`sortable: { fixed: 'asc' }`: arrow and
-  `aria-sort`, no button), `caption` / `#caption` (how to read the list, above the header),
+  `aria-sort`, no button), a first-click direction (`sortable: { first: 'desc' }`), `caption` / `#caption` (how to read the list, above the header),
   `#empty` / `#error` / `#footer`), `Pager` (cursor Prev/Next, page size, "51–100 of ~1,240"),
   `FilterBar` (search · filters · clear · actions in one row), `FilterField` (inline label for a filter control) and `QuickFilters`
   (segmented, `aria-pressed`, optional counts).
@@ -62,7 +62,8 @@ the copies drifting.
 - **Object state** — `useResource` (one object or a small unpaged read: loading, error,
   `notFound` kept apart from failure, `refresh`, `enabled`).
 - **List state** — `usePagedList` (cursor token stack, stale-request cancellation, resets on
-  param change; knows nothing about your API) and `useQueryState` (typed refs two-way bound to
+  param change; `refresh({ quiet: true })` re-polls the current page with no dim and keeps
+  the table on a failed poll; `token` is the current page's cursor; knows nothing about your API) and `useQueryState` (typed refs two-way bound to
   `route.query`; defaults stay out of the URL; same-tick writes merge into one
   `router.replace`).
 

@@ -25,6 +25,12 @@ import type { MaybeRefOrGetter } from 'vue'
  * - **Reload blanks the table.** `items` keeps the previous page while the next one loads, so
  *   the table can dim rather than collapse to "Loading…" and jump the scroll position.
  * - **Nothing loads until you press a button.** It loads as soon as it is created.
+ * - **Polling flickers.** `refresh({ quiet: true })` re-asks for the page you are on without
+ *   the loading dim, for a list that watches something change (a running job, every few
+ *   seconds). A quiet refresh that fails leaves rows and error as they were — one dropped poll
+ *   is not worth replacing a good table with an error — and one that would collide with a load
+ *   the person started (Next, a filter) is skipped: theirs wins. `token` is the cursor of the
+ *   current page, for a caller that needs to ask for it itself.
  */
 export interface Page<T> {
   items: T[]
@@ -66,6 +72,8 @@ export function usePagedList<P, T>(opts: PagedListOptions<P, T>) {
   const nextToken = ref<string | undefined>(undefined)
 
   const page = computed(() => tokens.value.length - 1)
+  /** The cursor that loaded the current page; undefined on page 0. */
+  const token = computed(() => tokens.value[page.value])
   const hasPrev = computed(() => page.value > 0)
   const hasNext = computed(() => !!nextToken.value)
   /** 1-based index of the first row on this page, for "51–100 of ~1,240". */
@@ -77,18 +85,22 @@ export function usePagedList<P, T>(opts: PagedListOptions<P, T>) {
 
   const isEnabled = () => (opts.enabled === undefined ? true : !!toValue(opts.enabled))
 
-  async function load() {
+  async function load(quiet = false) {
     if (!isEnabled()) {
-      clear()
+      if (!quiet) clear()
       return
     }
+    // A visible load in flight is the person's own action; a background poll does not cut in.
+    if (quiet && loading.value) return
     controller?.abort()
     const ac = new AbortController()
     controller = ac
     const mine = ++seq
 
-    loading.value = true
-    error.value = null
+    if (!quiet) {
+      loading.value = true
+      error.value = null
+    }
     try {
       const res = await opts.fetch(toValue(opts.params), tokens.value[page.value], ac.signal)
       if (mine !== seq) return
@@ -96,12 +108,14 @@ export function usePagedList<P, T>(opts: PagedListOptions<P, T>) {
       nextToken.value = res.next || undefined
       total.value = res.total ?? undefined
       loaded.value = true
+      error.value = null
     } catch (e) {
-      // An abort is this composable cancelling its own request, not something to show.
-      if (mine !== seq || ac.signal.aborted) return
+      // An abort is this composable cancelling its own request, not something to show; a
+      // failed background poll keeps what is on screen.
+      if (mine !== seq || ac.signal.aborted || quiet) return
       error.value = e
     } finally {
-      if (mine === seq) loading.value = false
+      if (mine === seq && !quiet) loading.value = false
     }
   }
 
@@ -119,9 +133,13 @@ export function usePagedList<P, T>(opts: PagedListOptions<P, T>) {
     return load()
   }
 
-  /** Reload the page you are on: after a mutation, or to retry a failed load. */
-  function refresh() {
-    return load()
+  /**
+   * Reload the page you are on: after a mutation, or to retry a failed load. `quiet`: in the
+   * background, for polling — no dim, a failure keeps what is shown, skipped while a visible
+   * load is running.
+   */
+  function refresh(o?: { quiet?: boolean }) {
+    return load(!!o?.quiet)
   }
 
   /**
@@ -172,6 +190,7 @@ export function usePagedList<P, T>(opts: PagedListOptions<P, T>) {
     total,
     loaded,
     page,
+    token,
     hasPrev,
     hasNext,
     rangeStart,

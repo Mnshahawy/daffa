@@ -89,8 +89,10 @@ export interface Column {
    * first), so the arrow never promises a reversal the server will not do.
    * `{ fixed: 'asc' | 'desc' }` is display only: the list IS in this order and cannot be
    * re-sorted, so the arrow and `aria-sort` are drawn with no button and no focus stop.
+   * `{ first: 'desc' }` toggles like `true` but starts the other way round: a timestamp or a
+   * size column is wanted newest / largest first on the first click.
    */
-  sortable?: boolean | 'asc' | 'desc' | { fixed: 'asc' | 'desc' }
+  sortable?: boolean | 'asc' | 'desc' | { fixed: 'asc' | 'desc' } | { first: 'asc' | 'desc' }
   /** One line with an ellipsis; the full text is the cell's tooltip. */
   truncate?: boolean
   /**
@@ -314,7 +316,7 @@ function cellTitle(c: Column, row: T): string | undefined {
 // ── sort ────────────────────────────────────────────────────────────────────
 /** The order a display-only column states, or undefined for a column that can be clicked. */
 function shownOrder(c: Column): 'asc' | 'desc' | undefined {
-  return typeof c.sortable === 'object' ? c.sortable.fixed : undefined
+  return typeof c.sortable === 'object' && 'fixed' in c.sortable ? c.sortable.fixed : undefined
 }
 
 function ariaSort(c: Column): 'ascending' | 'descending' | 'none' | undefined {
@@ -329,8 +331,10 @@ function toggleSort(c: Column) {
   if (shownOrder(c)) return
   const fixed = c.sortable === 'asc' || c.sortable === 'desc' ? c.sortable : undefined
   if (fixed && props.sort?.key === c.key) return
+  const first = typeof c.sortable === 'object' && 'first' in c.sortable ? c.sortable.first : 'asc'
   const dir: SortState['dir'] =
-    fixed ?? (props.sort?.key === c.key && props.sort.dir === 'asc' ? 'desc' : 'asc')
+    fixed ??
+    (props.sort?.key === c.key ? (props.sort.dir === 'asc' ? 'desc' : 'asc') : first)
   const next = { key: c.key, dir }
   emit('sort', next)
   emit('update:sort', next)
