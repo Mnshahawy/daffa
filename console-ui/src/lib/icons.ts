@@ -72,6 +72,8 @@ export const iconPaths = {
     'M16 3.1a4 4 0 0 1 0 7.8',
   ],
   plug: ['M12 22v-5', 'M9 8V2', 'M15 8V2', 'M18 8v3a6 6 0 0 1-12 0V8z'],
+  // A padlock — something held fixed by another authority (a role an identity provider grants).
+  lock: ['M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z', 'M8 11V7a4 4 0 0 1 8 0v4'],
   shield: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'],
 
   // ── chrome ──

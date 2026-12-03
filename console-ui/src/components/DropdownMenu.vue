@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { openLayer } from '../lib/layers'
 
 // A small menu primitive. Deliberately hand-rolled rather than pulled from a component library:
 // it is a button, a list, and two dismissal rules, and a dependency for that would cost more
@@ -85,16 +86,26 @@ function close() {
   open.value = false
 }
 
+// Escape goes through the layer stack, so in a menu opened inside a dialog it closes the menu
+// and leaves the dialog. It also hands focus back to the trigger: the panel lives in <body>,
+// so without that, focus would be left on an element that no longer exists.
+let closeLayer: (() => void) | undefined
+watch(open, (on) => {
+  closeLayer?.()
+  closeLayer = on
+    ? openLayer(() => {
+        close()
+        root.value?.querySelector<HTMLElement>('button, [tabindex]')?.focus()
+      })
+    : undefined
+})
+
 function onDocClick(e: MouseEvent) {
   const target = e.target as Node
   // The panel is no longer inside `root`, so it needs its own check — otherwise the first click
   // on any menu item would be read as a click outside and dismiss the menu before it fired.
   if (root.value?.contains(target) || panel.value?.contains(target)) return
   close()
-}
-
-function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape') close()
 }
 
 // Fixed coordinates go stale the moment anything moves. Capture phase, because the thing that
@@ -105,14 +116,13 @@ function onReflow() {
 
 onMounted(() => {
   document.addEventListener('click', onDocClick)
-  document.addEventListener('keydown', onKey)
   window.addEventListener('scroll', onReflow, true)
   window.addEventListener('resize', onReflow)
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', onDocClick)
-  document.removeEventListener('keydown', onKey)
+  closeLayer?.()
   window.removeEventListener('scroll', onReflow, true)
   window.removeEventListener('resize', onReflow)
 })

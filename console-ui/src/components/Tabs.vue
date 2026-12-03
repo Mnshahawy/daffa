@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, useId, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, useId, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toneSoftVar, toneVar, type Tone } from '../lib/status'
 
@@ -9,8 +9,15 @@ import { toneSoftVar, toneVar, type Tone } from '../lib/status'
  * Panels are slots named after the tab key (`<template #logs>`), and they are LAZY: a panel is
  * not created until its tab is first opened, so a detail page with six tabs does not fire six
  * tabs' worth of requests to show one. Once opened, a panel stays mounted (hidden) so coming
- * back to it keeps its scroll position, its filters and its half-typed search — `unmount` turns
- * that off for panels that hold something live (a stream) that must stop when you leave.
+ * back to it keeps its scroll position, its filters and its half-typed search. A panel that holds
+ * something live (a log stream, a shell) must stop when you leave it, so `unmount: true` on that
+ * TAB drops just that panel — a page with a form tab and a logs tab keeps the half-typed form
+ * and still closes the stream. The `unmount` prop does it for every tab.
+ *
+ * The strip is one line that scrolls sideways when it does not fit (a phone, a long list of
+ * tabs), and the open tab scrolls into view. Wrapping onto a second line instead makes the
+ * strip jump in height between pages and puts tabs below the one you are on, where they read
+ * as sub-tabs of it. `wrap` restores wrapping for a strip that is meant to.
  *
  * `syncQuery: 'tab'` keeps the open tab in the URL (`?tab=logs`), so a reload or a pasted link
  * lands on the same tab. The first tab is the default and leaves no key. A key in the URL that
@@ -35,6 +42,8 @@ export interface Tab {
   disabled?: boolean
   /** Not shown at all — a tab this person may not open (gate it on a capability here). */
   hidden?: boolean
+  /** Unmount this panel when its tab is left: for live content (streams) that must stop. */
+  unmount?: boolean
 }
 
 const props = defineProps<{
@@ -43,8 +52,10 @@ const props = defineProps<{
   syncQuery?: string
   /** Accessible name for the strip. */
   label?: string
-  /** Unmount a panel when its tab is left, instead of keeping it hidden. */
+  /** Unmount every panel when its tab is left, instead of keeping it hidden. */
   unmount?: boolean
+  /** Wrap the strip onto more lines instead of scrolling it sideways. */
+  wrap?: boolean
 }>()
 
 const model = defineModel<string>()
@@ -87,6 +98,26 @@ watch(current, (k) => {
 const visited = reactive(new Set<string>())
 watch(current, (k) => k && visited.add(k), { immediate: true })
 
+// The open tab can be off the end of a scrolled strip (a link to the fifth tab, on a phone).
+// The strip is scrolled by hand: scrollIntoView would also scroll the PAGE to a strip that is
+// below the fold, yanking the reader away from what they were looking at.
+const strip = ref<HTMLElement>()
+function reveal() {
+  const el = strip.value
+  const tab = el && current.value ? document.getElementById(tabId(current.value)) : null
+  if (props.wrap || !el || !tab || el.scrollWidth <= el.clientWidth) return
+  // Rect deltas rather than offsetLeft/scrollLeft positions: in a right-to-left strip
+  // scrollLeft runs negative, but a delta moves the same way in both directions.
+  const s = el.getBoundingClientRect()
+  const t = tab.getBoundingClientRect()
+  if (t.left < s.left) el.scrollLeft -= s.left - t.left
+  else if (t.right > s.right) el.scrollLeft += t.right - s.right
+}
+watch(current, () => void nextTick(reveal))
+onMounted(reveal)
+
+const keep = (t: Tab) => !props.unmount && !t.unmount && visited.has(t.key)
+
 const tabId = (k: string) => `${uid}-tab-${k}`
 const panelId = (k: string) => `${uid}-panel-${k}`
 
@@ -112,7 +143,14 @@ const fmt = new Intl.NumberFormat()
 
 <template>
   <div>
-    <div class="mb-4 flex flex-wrap gap-1" role="tablist" :aria-label="label" @keydown="onKey">
+    <div
+      ref="strip"
+      class="mb-4 flex gap-1"
+      :class="wrap ? 'flex-wrap' : 'overflow-x-auto [scrollbar-width:thin]'"
+      role="tablist"
+      :aria-label="label"
+      @keydown="onKey"
+    >
       <button
         v-for="t in shown"
         :id="tabId(t.key)"
@@ -123,7 +161,7 @@ const fmt = new Intl.NumberFormat()
         :aria-controls="panelId(t.key)"
         :tabindex="current === t.key ? 0 : -1"
         :disabled="t.disabled"
-        class="inline-flex items-center gap-1.5 rounded-[var(--radius-control)] px-3 py-1.5 text-sm transition disabled:opacity-45"
+        class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[var(--radius-control)] px-3 py-1.5 text-sm transition disabled:opacity-45"
         :class="current === t.key ? 'font-medium' : 'muted hover:text-[var(--text)]'"
         :style="current === t.key ? { background: 'var(--accent-soft)', color: 'var(--accent-text)' } : undefined"
         @click="select(t.key)"
@@ -144,7 +182,7 @@ const fmt = new Intl.NumberFormat()
 
     <template v-for="t in shown" :key="t.key">
       <div
-        v-if="current === t.key || (!unmount && visited.has(t.key))"
+        v-if="current === t.key || keep(t)"
         v-show="current === t.key"
         :id="panelId(t.key)"
         role="tabpanel"

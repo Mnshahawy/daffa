@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import AppIcon from './AppIcon.vue'
+import { openLayer, trapTab } from '../lib/layers'
 
 /**
  * A themed dialog for forms. The whole thing is a flex column capped at the viewport:
@@ -9,6 +11,12 @@ import AppIcon from './AppIcon.vue'
  *
  * The footer slot lives outside the scroll area, so its buttons use the `form=` attribute
  * to submit the form in the body — which is why each caller gives its <form> an id.
+ *
+ * Focus: opening moves it in — to an `autofocus` element, else the first text field, else the
+ * dialog itself — Tab stays inside, and closing hands it back to whatever had it (the button
+ * that opened the dialog), so a keyboard user is not dropped at the top of the page. Escape
+ * closes it through the layer stack (lib/layers), wherever focus is, and never the dialog under
+ * a menu or a confirmation opened from it.
  */
 withDefaults(defineProps<{ title: string; description?: string; size?: 'lg' | 'xl' | '2xl' }>(), {
   size: 'lg',
@@ -17,8 +25,37 @@ const emit = defineEmits<{ close: [] }>()
 
 const maxW = { lg: 'max-w-lg', xl: 'max-w-2xl', '2xl': 'max-w-3xl' }
 
+const panel = ref<HTMLElement>()
+let restore: HTMLElement | null = null
+let closeLayer: (() => void) | undefined
+
+onMounted(() => {
+  restore = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  closeLayer = openLayer(() => emit('close'))
+  void nextTick(() => {
+    const root = panel.value
+    if (!root || root.contains(document.activeElement)) return
+    const target =
+      root.querySelector<HTMLElement>('[autofocus]') ??
+      root.querySelector<HTMLElement>(
+        '[data-modal-body] :is(input:not([type=radio]):not([type=checkbox]):not([type=hidden]), select, textarea):not([disabled])',
+      ) ??
+      root
+    target.focus({ preventScroll: true })
+  })
+})
+
+onBeforeUnmount(() => {
+  closeLayer?.()
+  // Only if focus is still ours to give back — not if something else already took it.
+  const active = document.activeElement
+  if (restore?.isConnected && (!active || active === document.body || panel.value?.contains(active))) {
+    restore.focus({ preventScroll: true })
+  }
+})
+
 function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape') emit('close')
+  if (panel.value) trapTab(e, panel.value)
 }
 </script>
 
@@ -37,12 +74,13 @@ function onKey(e: KeyboardEvent) {
         role="dialog"
         aria-modal="true"
         :aria-label="title"
-        tabindex="-1"
         @keydown="onKey"
         @click.self="emit('close')"
       >
         <div
-          class="flex max-h-[calc(100dvh-3rem)] w-full flex-col rounded-xl shadow-[var(--shadow-overlay)]"
+          ref="panel"
+          tabindex="-1"
+          class="flex max-h-[calc(100dvh-3rem)] w-full flex-col rounded-xl shadow-[var(--shadow-overlay)] outline-none"
           :class="maxW[size]"
           style="background: var(--surface-overlay); border: 1px solid var(--border)"
         >

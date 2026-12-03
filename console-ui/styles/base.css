@@ -221,6 +221,26 @@
   }
 }
 
+/* A placeholder bar while content loads, at the shape the content will take, so the page does
+   not jump when it lands. A slow fade rather than a sweep: it says "waiting", and a shimmer
+   racing across twenty bars at once is the busiest thing on a page that has nothing on it yet.
+   Respects reduced motion. */
+@utility skeleton {
+  border-radius: 0.25rem;
+  background: var(--surface-sunken);
+  animation: ui-skeleton 1.6s ease-in-out infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
+@keyframes ui-skeleton {
+  50% {
+    opacity: 0.5;
+  }
+}
+
 /* Streaming log lines and freshly-arrived rows, so a feed that is moving looks like it is
    moving rather than silently replacing itself under you. */
 @utility appear {

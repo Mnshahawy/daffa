@@ -15,17 +15,21 @@ the copies drifting.
   its own brand. See the header comment for the knobs.
 - **`styles/fonts.css`** — IBM Plex Sans Variable + IBM Plex Mono, bundled woff2, latin only.
 - **`styles/base.css`** — Tailwind v4 layer: cursor grammar, focus ring, `surface` /
-  `card` / `eyebrow` / `field` / `pulse-ring` / `appear` utilities, and the `.btn` action
+  `card` / `eyebrow` / `field` / `pulse-ring` / `appear` / `skeleton` utilities, and the `.btn` action
   grammar (primary / secondary / ghost / caution / danger / danger-solid × xs / sm / md).
 - **Components** — `BaseButton`, `ComboBox`, `SearchInput`, `SecretInput`,
   `ListInput` (a `string[]` edited as removable chips, instead of a text field with a
   separator rule in the hint underneath), `Modal`, `WizardModal` (one long ordered form
   split into steps, with a rail that says how many there are before you commit to the
   first — for a dialog that has outgrown a screen, never for an unordered form),
-  `DropdownMenu`, `PageHeader`,
+  `DropdownMenu`, `RowMenu` (a row's actions: `inline` ones as buttons, the rest behind a
+  kebab, coloured by what they cost, all folded in on a phone; arrow-key menu), `Skeleton`
+  (placeholder lines at the shape of what is loading), `PageHeader`,
   `StatusPill`, `EmptyState`, `AppIcon` (+
   `iconPaths`), `CopyButton`, `Spinner`, `RailItem`, `ThemeToggle`, and the singleton
-  hosts `ToastHost` / `ConfirmHost`.
+  hosts `ToastHost` / `ConfirmHost`. Overlays share one layer stack (`openLayer`): Escape
+  closes the topmost only, wherever focus is; dialogs take focus on open, keep Tab inside,
+  and hand focus back on close.
 - **`Switch`** — on/off for settings and filters that apply immediately (`role="switch"`,
   label and description, `sm`/`md`). Checkboxes stay for picking items and for form fields
   that wait for a submit.
@@ -37,14 +41,17 @@ the copies drifting.
   array model and shows chips.
 - **Lists** — `DataTable` (declared columns, `#cell-<key>` slots, server-side sort,
   dim-while-reloading, row links via `rowTo`, optional `v-model:selected` behind a
-  Select/Done toggle (`v-model:selecting`), tabular digits, `primary` / `mono` columns, `#empty` /
-  `#error` / `#footer`), `Pager` (cursor Prev/Next, page size, "51–100 of ~1,240"),
+  Select/Done toggle (`v-model:selecting`), tabular digits, `primary` / `mono` columns,
+  `hideBelow` / `hideLabel` / `reveal` (hover-only row actions), rows that open in place
+  (`#expanded` + `v-model:expanded`, `expandOne`), a `current` row (accent edge,
+  `aria-current`), `rowStyle`, `#empty` / `#error` / `#footer`), `Pager` (cursor Prev/Next, page size, "51–100 of ~1,240"),
   `FilterBar` (search · filters · clear · actions in one row), `FilterField` (inline label for a filter control) and `QuickFilters`
   (segmented, `aria-pressed`, optional counts).
 - **Detail pages** — `DetailHeader` (PageHeader + status pills beside the title + a
   key-facts row + actions), `KeyValueList` (`<dl>` grid: mono, copy, links, a dash for
   empty, `#value-<key>` overrides), `Tabs` (lazy panels as `#<key>` slots kept alive once
-  opened, counts with a tone, optional `syncQuery: 'tab'`). `PageHeader` gained a `#meta`
+  opened — or unmounted on leave, per tab, for live streams — counts with a tone, optional
+  `syncQuery: 'tab'`; the strip scrolls sideways rather than wrapping, `wrap` to opt out). `PageHeader` gained a `#meta`
   slot beside the title and a default slot under the description.
 - **Object state** — `useResource` (one object or a small unpaged read: loading, error,
   `notFound` kept apart from failure, `refresh`, `enabled`).

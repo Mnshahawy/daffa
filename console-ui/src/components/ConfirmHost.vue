@@ -2,10 +2,13 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { checked, request, resolve, typed } from '../lib/confirm'
 import BaseButton from './BaseButton.vue'
+import { openLayer, trapTab } from '../lib/layers'
 
 // Mounted once, in App.vue. Every confirm in the product comes through here.
 const confirmBtn = ref<HTMLElement>()
 const typeInput = ref<HTMLInputElement>()
+const cancelBtn = ref<{ $el: HTMLElement }>()
+const panel = ref<HTMLElement>()
 
 const intent = computed(() => {
   const i = request.value?.intent ?? 'primary'
@@ -13,11 +16,27 @@ const intent = computed(() => {
 })
 
 // Focus goes to the way OUT, not the way through. If the dialog is asking whether to destroy
-// something, the button under the finger should not be the one that destroys it.
-watch(request, async (r) => {
-  if (!r) return
+// something, the button under the finger should not be the one that destroys it — so Cancel,
+// or the field you must type into. It has to go SOMEWHERE in the dialog: left on the page
+// behind, Enter re-clicked the button that opened the confirmation, and Tab walked the page
+// under a dialog that claims to be modal. Closing hands focus back to that button.
+let closeLayer: (() => void) | undefined
+let restore: HTMLElement | null = null
+watch(request, async (r, prev) => {
+  if (r && !prev) {
+    restore = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    closeLayer = openLayer(() => resolve(false))
+  }
+  if (!r) {
+    closeLayer?.()
+    closeLayer = undefined
+    if (restore?.isConnected) restore.focus({ preventScroll: true })
+    restore = null
+    return
+  }
   await nextTick()
   if (r.typeToConfirm) typeInput.value?.focus()
+  else cancelBtn.value?.$el?.focus?.()
 })
 
 const blocked = computed(() => {
@@ -27,7 +46,7 @@ const blocked = computed(() => {
 })
 
 function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape') resolve(false)
+  if (panel.value) trapTab(e, panel.value)
 }
 </script>
 
@@ -50,6 +69,7 @@ function onKey(e: KeyboardEvent) {
         @click.self="resolve(false)"
       >
         <div
+          ref="panel"
           class="w-full max-w-md rounded-xl p-5 shadow-[var(--shadow-overlay)]"
           style="background: var(--surface-overlay); border: 1px solid var(--border)"
         >
@@ -130,7 +150,7 @@ function onKey(e: KeyboardEvent) {
           </div>
 
           <div class="mt-5 flex justify-end gap-2">
-            <BaseButton intent="secondary" size="md" @click="resolve(false)">
+            <BaseButton ref="cancelBtn" intent="secondary" size="md" @click="resolve(false)">
               {{ request.cancelLabel ?? 'Cancel' }}
             </BaseButton>
             <BaseButton

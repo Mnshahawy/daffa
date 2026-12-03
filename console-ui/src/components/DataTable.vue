@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T">
-import { computed, getCurrentInstance, watch } from 'vue'
+import { computed, getCurrentInstance, useSlots, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { RouteLocationRaw } from 'vue-router'
 import AppIcon from './AppIcon.vue'
@@ -42,6 +42,16 @@ import BaseButton from './BaseButton.vue'
  *   (or the caller does, through `v-model:selecting`). Turning it off CLEARS the selection: a
  *   bulk action must never act on rows that are picked but no longer visibly so. A selection
  *   handed in from outside shows the column regardless, for the same reason.
+ * - **Rows can open in place.** An `#expanded="{ row }"` slot gives every row that does not
+ *   link a panel under it (a test result, a version history): the row becomes a disclosure
+ *   button — `aria-expanded`, Enter/Space — and `v-model:expanded` (a Set of keys, like
+ *   selection) says which are open. `expandOne` closes the others, for panels that are each a
+ *   whole sub-form. Cell slots also get `expanded` and `toggle` for a chevron of their own.
+ *   A long or multi-step sub-form belongs in a Modal instead; this is for what reads best
+ *   beside the row it is about.
+ * - **`current` marks the row the rest of the page is about** (the node a panel below is
+ *   showing, the row being edited): an accent edge and `aria-current`, so the choice is told
+ *   to a screen reader and not only drawn.
  *
  * Type, deliberately: digits are tabular so a column of sizes or counts lines up by place
  * value; the primary column (the row's link, or `primary`) is medium weight because it is
@@ -107,6 +117,12 @@ const props = withDefaults(
     error?: unknown
     /** Extra classes for one row (e.g. dimming an inert row). */
     rowClass?: (row: T) => string | undefined
+    /** Inline style for one row — a computed colour (a tone's edge) that no class can name. */
+    rowStyle?: (row: T) => Record<string, string> | undefined
+    /** The key of the row the page is currently about: accent edge and `aria-current`. */
+    current?: Key | null
+    /** With `#expanded`: opening one row closes the others. */
+    expandOne?: boolean
     /** Where a row leads. Makes the row a real link; undefined for a row that leads nowhere. */
     rowTo?: (row: T) => RouteLocationRaw | undefined
     /** The current server-side sort, for the header arrow. */
@@ -127,7 +143,16 @@ const props = withDefaults(
     /** No card around it, for a table inside a card that already draws one. */
     plain?: boolean
   }>(),
-  { loading: false, error: undefined, skeletonRows: 5, selectToggle: true, compact: false, plain: false },
+  {
+    loading: false,
+    error: undefined,
+    skeletonRows: 5,
+    selectToggle: true,
+    compact: false,
+    plain: false,
+    current: null,
+    expandOne: false,
+  },
 )
 
 const emit = defineEmits<{
@@ -142,6 +167,10 @@ const emit = defineEmits<{
 const selected = defineModel<Set<Key>>('selected')
 /** Whether the checkbox column is showing. Local state unless the caller binds it. */
 const selecting = defineModel<boolean>('selecting', { default: false })
+/** Which rows are open, with `#expanded`. Local state unless the caller binds it. */
+const expanded = defineModel<Set<Key>>('expanded', { default: () => new Set<Key>() })
+
+const slots = useSlots()
 
 // Vue exposes which listeners are bound via the vnode props; a table without a row handler
 // must not pretend its rows are buttons.
@@ -154,6 +183,23 @@ const selectable = computed(() => selected.value !== undefined)
 
 const live = (row: T) => props.rowClickable?.(row) ?? true
 const linkOf = (row: T) => (live(row) ? props.rowTo?.(row) : undefined)
+
+// ── expansion ───────────────────────────────────────────────────────────────
+// A linking row cannot also be a disclosure: the whole row is already its anchor.
+const expandable = (row: T) => !!slots.expanded && live(row) && !linkOf(row)
+const isExpanded = (row: T) => expandable(row) && expanded.value.has(props.rowKey(row))
+function toggleExpand(row: T) {
+  if (!expandable(row)) return
+  const k = props.rowKey(row)
+  const open = expanded.value.has(k)
+  const next = props.expandOne ? new Set<Key>() : new Set(expanded.value)
+  if (open) next.delete(k)
+  else next.add(k)
+  expanded.value = next
+}
+/** A row that answers a click: it emits, or it opens in place. */
+const activates = (row: T) => live(row) && !linkOf(row) && (clickable.value || expandable(row))
+const isCurrent = (row: T) => props.current != null && props.rowKey(row) === props.current
 const pad = computed(() => (props.compact ? 'px-3 py-1.5' : 'px-4 py-2.5'))
 
 const linkKey = computed(() => (props.columns.find((c) => c.link) ?? props.columns[0])?.key)
@@ -292,16 +338,21 @@ function fromControl(e: Event): boolean {
   return !!t?.closest('a,button,input,select,textarea,label,[role="button"],[role="checkbox"]')
 }
 
+function activate(row: T) {
+  if (expandable(row)) toggleExpand(row)
+  if (clickable.value) emit('row', row)
+}
+
 function onRowClick(e: MouseEvent, row: T) {
-  if (!clickable.value || !live(row) || fromControl(e)) return
-  emit('row', row)
+  if (!activates(row) || fromControl(e)) return
+  activate(row)
 }
 
 function onRowKey(e: KeyboardEvent, row: T) {
-  if (!clickable.value || !live(row) || e.target !== e.currentTarget) return
+  if (!activates(row) || e.target !== e.currentTarget) return
   if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault()
-    emit('row', row)
+    activate(row)
   }
 }
 
@@ -424,8 +475,8 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
               :class="[alignClass(c), c.hideBelow && hideClass[c.hideBelow]]"
             >
               <span
-                class="inline-block h-3 animate-pulse rounded"
-                :style="{ background: 'var(--surface-sunken)', width: `${40 + ((i * 7 + c.key.length * 13) % 45)}%` }"
+                class="skeleton inline-block h-3"
+                :style="{ width: `${40 + ((i * 7 + c.key.length * 13) % 45)}%` }"
               />
             </td>
             <td v-if="toggleCell" />
@@ -439,19 +490,22 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
         </tbody>
 
         <tbody v-else class="tabular-nums leading-5 transition-opacity" :class="loading && 'opacity-55'">
+          <template v-for="row in rows" :key="rowKey(row)">
           <tr
-            v-for="row in rows"
-            :key="rowKey(row)"
             class="group/row border-b transition last:border-0"
             :class="[
-              ((clickable && live(row)) || linkOf(row)) && 'cursor-pointer hover:bg-[var(--surface-sunken)]',
+              (activates(row) || linkOf(row)) && 'cursor-pointer hover:bg-[var(--surface-sunken)]',
               linkOf(row) && 'relative',
-              checks && isPicked(row) && 'bg-[var(--accent-soft)]',
+              ((checks && isPicked(row)) || isCurrent(row)) && 'bg-[var(--accent-soft)]',
+              isCurrent(row) && 'shadow-[inset_2px_0_0_var(--accent)] rtl:shadow-[inset_-2px_0_0_var(--accent)]',
+              isExpanded(row) && 'border-b-0 bg-[var(--surface-sunken)]',
               rowClass?.(row),
             ]"
-            :style="{ borderColor: 'var(--border)' }"
-            :tabindex="clickable && live(row) && !linkOf(row) ? 0 : undefined"
-            :role="clickable && live(row) && !linkOf(row) ? 'button' : undefined"
+            :style="{ borderColor: 'var(--border)', ...rowStyle?.(row) }"
+            :tabindex="activates(row) ? 0 : undefined"
+            :role="activates(row) ? 'button' : undefined"
+            :aria-expanded="expandable(row) ? isExpanded(row) : undefined"
+            :aria-current="isCurrent(row) ? 'true' : undefined"
             @click="onRowClick($event, row)"
             @keydown="onRowKey($event, row)"
           >
@@ -483,12 +537,23 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
                 :to="linkOf(row)!"
                 class="rounded-sm after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-[var(--accent)]"
               >
-                <slot :name="`cell-${c.key}`" :row="row"><span v-if="blank(row, c.key)" class="subtle font-normal">—</span><template v-else>{{ field(row, c.key) }}</template></slot>
+                <slot :name="`cell-${c.key}`" :row="row" :expanded="isExpanded(row)" :toggle="() => toggleExpand(row)"><span v-if="blank(row, c.key)" class="subtle font-normal">—</span><template v-else>{{ field(row, c.key) }}</template></slot>
               </RouterLink>
-              <slot v-else :name="`cell-${c.key}`" :row="row"><span v-if="blank(row, c.key)" class="subtle font-normal">—</span><template v-else>{{ field(row, c.key) }}</template></slot>
+              <slot v-else :name="`cell-${c.key}`" :row="row" :expanded="isExpanded(row)" :toggle="() => toggleExpand(row)"><span v-if="blank(row, c.key)" class="subtle font-normal">—</span><template v-else>{{ field(row, c.key) }}</template></slot>
             </td>
             <td v-if="toggleCell" />
           </tr>
+          <!-- The panel continues the row it belongs to: same sunken surface, no rule between. -->
+          <tr
+            v-if="isExpanded(row)"
+            class="border-b last:border-0"
+            :style="{ borderColor: 'var(--border)', background: 'var(--surface-sunken)' }"
+          >
+            <td :colspan="colspan" class="px-4 pb-4 pt-1">
+              <slot name="expanded" :row="row" :close="() => toggleExpand(row)" />
+            </td>
+          </tr>
+          </template>
         </tbody>
       </table>
     </div>
