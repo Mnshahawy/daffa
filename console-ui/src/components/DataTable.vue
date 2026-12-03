@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T">
-import { computed, getCurrentInstance, useId, useSlots, watch } from 'vue'
+import { computed, getCurrentInstance, ref, useId, useSlots, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import type { RouteLocationRaw } from 'vue-router'
 import AppIcon from './AppIcon.vue'
@@ -42,7 +42,15 @@ import BaseButton from './BaseButton.vue'
  *   than one that is plainly a label.
  * - **`caption` says how to read the list** ("Ordered by address A→Z; the time shown is not
  *   the order"), between whatever sits above the table and its header, and is the table's
- *   accessible description.
+ *   accessible description. `captionHint` adds the caveat most readers can skip ("a value
+ *   that can change; a row may repeat across pages") behind an info button: hover shows it,
+ *   a click or tap pins it open, and a screen reader hears it as part of the description.
+ * - **A list whose default order no column shows** (registration order, an id) needs a way
+ *   back to it once a header has been clicked. Bind `@reset-sort` and, while `sort` is set,
+ *   the caption row offers "Default order" (or `defaultOrder`, naming it). It is its own
+ *   event rather than a null on `update:sort`: every `v-model:sort` written before this
+ *   assumed a sort is always set. A third click on the header does NOT reset — a header
+ *   that cycles through an invisible state cannot be learned by looking at it.
  * - **Selection is keys, not rows.** `v-model:selected` is a Set of `rowKey` values, so it
  *   survives a refetch that hands back new row objects. The header checkbox selects what is
  *   on this page — the only rows the person can see.
@@ -164,6 +172,10 @@ const props = withDefaults(
     plain?: boolean
     /** One quiet line above the header on how to read the list (or the `#caption` slot). */
     caption?: string
+    /** A caveat on the caption, behind an info button: hover, or click to pin it open. */
+    captionHint?: string
+    /** With `@reset-sort`: the name of the order a reset returns to. Default "Default order". */
+    defaultOrder?: string
   }>(),
   {
     loading: false,
@@ -183,6 +195,8 @@ const emit = defineEmits<{
   retry: []
   sort: [sort: SortState]
   'update:sort': [sort: SortState]
+  /** Bound: while `sort` is set, the caption row offers a way back to the default order. */
+  'reset-sort': []
 }>()
 
 /** Selection is on while this is a Set (`v-model:selected`); `undefined` turns it off. */
@@ -194,13 +208,15 @@ const expanded = defineModel<Set<Key>>('expanded', { default: () => new Set<Key>
 
 const slots = useSlots()
 const captionId = useId()
-const hasCaption = computed(() => !!props.caption || !!slots.caption)
+const hasCaption = computed(() => !!props.caption || !!slots.caption || !!props.captionHint)
+const hintOpen = ref(false)
 
 // Vue exposes which listeners are bound via the vnode props; a table without a row handler
 // must not pretend its rows are buttons.
 const vnodeProps = computed(() => getCurrentInstance()?.vnode.props ?? {})
 const clickable = computed(() => !!vnodeProps.value.onRow)
 const retryable = computed(() => !!vnodeProps.value.onRetry)
+const canReset = computed(() => !!vnodeProps.value.onResetSort && !!props.sort)
 // Selection is on while `selected` holds a Set; binding `undefined` turns it off, so a caller
 // can gate it (on a capability) without a second template branch.
 const selectable = computed(() => selected.value !== undefined)
@@ -430,13 +446,37 @@ export function defineColumns(cols: import('./DataTable.vue').Column[]) {
     <!-- Outside the scroller, so it stays readable on a table wider than the screen; tied to
          the table as its description rather than a <caption>, which would scroll with it. -->
     <div
-      v-if="hasCaption"
-      :id="captionId"
-      class="subtle border-b text-xs"
+      v-if="hasCaption || canReset"
+      class="subtle flex items-start gap-3 border-b text-xs"
       :class="compact ? 'px-3 py-1.5' : 'px-4 py-2'"
       :style="{ borderColor: 'var(--border)' }"
     >
-      <slot name="caption">{{ caption }}</slot>
+      <!-- The description is the caption and its hint, not the reset button beside them. -->
+      <div v-if="hasCaption" :id="captionId" class="min-w-0 flex-1">
+        <slot name="caption">{{ caption }}</slot>
+        <template v-if="captionHint">
+          <button
+            type="button"
+            class="ms-1 inline-flex size-4 translate-y-0.5 items-center justify-center rounded hover:text-[var(--text)]"
+            :title="hintOpen ? undefined : captionHint"
+            :aria-expanded="hintOpen"
+            aria-label="More about this list"
+            @click="hintOpen = !hintOpen"
+          >
+            <AppIcon name="info" class="size-3.5" />
+          </button>
+          <span :class="hintOpen ? 'ms-1.5 italic' : 'sr-only'">{{ captionHint }}</span>
+        </template>
+      </div>
+      <button
+        v-if="canReset"
+        type="button"
+        class="ms-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap hover:text-[var(--text)]"
+        @click="emit('reset-sort')"
+      >
+        <AppIcon name="restart" class="size-3" />
+        {{ defaultOrder ?? 'Default order' }}
+      </button>
     </div>
     <div class="overflow-x-auto">
       <table

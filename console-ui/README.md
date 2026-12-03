@@ -49,7 +49,7 @@ the copies drifting.
   `hideBelow` / `hideLabel` / `reveal` (hover-only row actions), rows that open in place
   (`#expanded` + `v-model:expanded`, `expandOne`), a `current` row (accent edge,
   `aria-current`), `rowStyle`, display-only order (`sortable: { fixed: 'asc' }`: arrow and
-  `aria-sort`, no button), a first-click direction (`sortable: { first: 'desc' }`), `caption` / `#caption` (how to read the list, above the header),
+  `aria-sort`, no button), a first-click direction (`sortable: { first: 'desc' }`), `caption` / `#caption` (how to read the list, above the header), `captionHint` (a skippable caveat behind an info button), `@reset-sort` (while a sort is set, the caption row offers the way back to a default order no column shows; `defaultOrder` names it),
   `#empty` / `#error` / `#footer`), `Pager` (cursor Prev/Next, page size, "51–100 of ~1,240"),
   `FilterBar` (search · filters · clear · actions in one row), `FilterField` (inline label for a filter control) and `QuickFilters`
   (segmented, `aria-pressed`, optional counts).
